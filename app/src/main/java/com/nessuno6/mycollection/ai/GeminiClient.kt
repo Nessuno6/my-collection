@@ -14,6 +14,7 @@ import com.nessuno6.mycollection.data.EncryptedKeyStore
 import com.nessuno6.mycollection.data.GeminiApiKeyEntry
 import com.nessuno6.mycollection.data.ItemType
 import com.nessuno6.mycollection.data.SiIndexedItem
+import com.nessuno6.mycollection.data.ThinkingLevel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -213,6 +214,8 @@ class GeminiClient(private val context: Context) {
 
             parts.add(buildJsonObject { put("text", prompt) })
 
+            val model = prefs.geminiModel
+            val thinking = prefs.getThinkingLevel(model)
             val payload = buildJsonObject {
                 put(
                     "contents",
@@ -226,10 +229,12 @@ class GeminiClient(private val context: Context) {
                 )
                 put(
                     "generationConfig",
-                    buildJsonObject {
-                        put("responseMimeType", "application/json")
-                        put("temperature", 0.2)
-                    },
+                    buildGenerationConfig(
+                        model = model,
+                        thinking = thinking,
+                        temperature = 0.2,
+                        responseMimeType = "application/json",
+                    ),
                 )
             }
 
@@ -254,6 +259,8 @@ class GeminiClient(private val context: Context) {
                 $contextBlock
             """.trimIndent()
 
+            val model = prefs.geminiModel
+            val thinking = prefs.getThinkingLevel(model)
             val payload = buildJsonObject {
                 put(
                     "contents",
@@ -272,10 +279,12 @@ class GeminiClient(private val context: Context) {
                 )
                 put(
                     "generationConfig",
-                    buildJsonObject {
-                        put("temperature", 0.3)
-                        put("maxOutputTokens", 240)
-                    },
+                    buildGenerationConfig(
+                        model = model,
+                        thinking = thinking,
+                        temperature = 0.3,
+                        maxOutputTokens = 280,
+                    ),
                 )
             }
 
@@ -333,6 +342,8 @@ class GeminiClient(private val context: Context) {
             User question: $question
         """.trimIndent()
 
+        val model = prefs.geminiModel
+        val thinking = prefs.getThinkingLevel(model)
         val payload = buildJsonObject {
             put(
                 "contents",
@@ -351,16 +362,40 @@ class GeminiClient(private val context: Context) {
             )
             put(
                 "generationConfig",
-                buildJsonObject {
-                    put("responseMimeType", "application/json")
-                    put("temperature", 0.25)
-                },
+                buildGenerationConfig(
+                    model = model,
+                    thinking = thinking,
+                    temperature = 0.25,
+                    responseMimeType = "application/json",
+                ),
             )
         }
 
         executeWithKeyRotation(payload.toString()).mapCatching { rawText ->
             val cleaned = stripCodeFence(rawText)
             json.decodeFromString<GeminiAskResponse>(cleaned)
+        }
+    }
+
+    private fun buildGenerationConfig(
+        model: String,
+        thinking: ThinkingLevel,
+        temperature: Double,
+        responseMimeType: String? = null,
+        maxOutputTokens: Int? = null,
+    ): JsonObject = buildJsonObject {
+        put("temperature", temperature)
+        if (responseMimeType != null) put("responseMimeType", responseMimeType)
+        if (maxOutputTokens != null) put("maxOutputTokens", maxOutputTokens)
+        val apiThinking = thinking.apiValue
+        val isGemma = model.startsWith("gemma-", ignoreCase = true)
+        if (apiThinking != null && !isGemma) {
+            put(
+                "thinkingConfig",
+                buildJsonObject {
+                    put("thinkingLevel", apiThinking)
+                },
+            )
         }
     }
 

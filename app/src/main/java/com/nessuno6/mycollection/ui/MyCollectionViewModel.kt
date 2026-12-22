@@ -18,6 +18,7 @@ import com.nessuno6.mycollection.data.SiConnectionStatus
 import com.nessuno6.mycollection.data.SiIndexedItem
 import com.nessuno6.mycollection.data.SiStats
 import com.nessuno6.mycollection.data.SmartCollection
+import com.nessuno6.mycollection.data.ThinkingLevel
 import com.nessuno6.mycollection.si.SystemIntelligenceClient
 import com.nessuno6.mycollection.updater.GitHubUpdater
 import com.nessuno6.mycollection.updater.UpdateInfo
@@ -80,13 +81,12 @@ data class MyCollectionUiState(
     // Gemini API Keys & Settings
     val geminiKeys: List<GeminiApiKeyEntry> = emptyList(),
     val geminiModel: String = CollectionPreferences.DEFAULT_GEMINI_MODEL,
-    val deepGeminiModel: String = CollectionPreferences.DEFAULT_DEEP_MODEL,
+    val thinkingLevels: Map<String, ThinkingLevel> = emptyMap(),
     val availableModels: List<String> = CollectionPreferences.PRESET_MODELS,
     val isLoadingModels: Boolean = false,
     val testingKeyId: String? = null,
     val autoAnalyzeOnCapture: Boolean = false,
     val includeSiInAskAi: Boolean = true,
-    val autoSyncSiScreenshots: Boolean = false,
     val screenPrivacyInPrivateVault: Boolean = true,
     val dismissedSetupBanner: Boolean = false,
     // Updates
@@ -136,7 +136,7 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                     collections = cols,
                     geminiKeys = keys,
                     geminiModel = prefs.geminiModel,
-                    deepGeminiModel = prefs.deepGeminiModel,
+                    thinkingLevels = prefs.getAllThinkingLevels((it.availableModels + prefs.geminiModel).distinct()),
                     autoAnalyzeOnCapture = prefs.autoAnalyzeOnCapture,
                     includeSiInAskAi = prefs.includeSystemIntelligenceInAskAi,
                     screenPrivacyInPrivateVault = prefs.screenPrivacyInPrivateVault,
@@ -805,14 +805,22 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
 
     fun setGeminiModel(model: String) {
         prefs.geminiModel = model
-        _state.update { it.copy(geminiModel = prefs.geminiModel) }
-        showToast("Fast model: ${prefs.geminiModel}")
+        _state.update { s ->
+            val models = (s.availableModels + prefs.geminiModel).distinct()
+            s.copy(
+                geminiModel = prefs.geminiModel,
+                availableModels = models,
+                thinkingLevels = prefs.getAllThinkingLevels(models),
+            )
+        }
+        showToast("Model: ${prefs.geminiModel}")
     }
 
-    fun setDeepGeminiModel(model: String) {
-        prefs.deepGeminiModel = model
-        _state.update { it.copy(deepGeminiModel = prefs.deepGeminiModel) }
-        showToast("Deep model: ${prefs.deepGeminiModel}")
+    fun setThinkingLevel(modelId: String, level: ThinkingLevel) {
+        prefs.setThinkingLevel(modelId, level)
+        _state.update { s ->
+            s.copy(thinkingLevels = s.thinkingLevels + (modelId to level))
+        }
     }
 
     fun refreshAvailableModels(silent: Boolean = false) {
@@ -820,8 +828,14 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
             _state.update { it.copy(isLoadingModels = true) }
             gemini.fetchAvailableModels().fold(
                 onSuccess = { fetched ->
-                    val merged = (fetched + CollectionPreferences.PRESET_MODELS).distinct()
-                    _state.update { it.copy(availableModels = merged, isLoadingModels = false) }
+                    val merged = (CollectionPreferences.PRESET_MODELS + fetched).distinct()
+                    _state.update {
+                        it.copy(
+                            availableModels = merged,
+                            thinkingLevels = prefs.getAllThinkingLevels(merged),
+                            isLoadingModels = false,
+                        )
+                    }
                     if (!silent) showToast("${fetched.size} models loaded")
                 },
                 onFailure = { err ->
@@ -840,11 +854,6 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
     fun setIncludeSiInAskAi(enabled: Boolean) {
         prefs.includeSystemIntelligenceInAskAi = enabled
         _state.update { it.copy(includeSiInAskAi = enabled) }
-    }
-
-    fun setAutoSyncSiScreenshots(enabled: Boolean) {
-        prefs.autoSyncSiScreenshots = enabled
-        _state.update { it.copy(autoSyncSiScreenshots = enabled) }
     }
 
     fun setScreenPrivacyInPrivateVault(enabled: Boolean) {

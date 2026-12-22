@@ -7,8 +7,10 @@ import android.content.Intent
 import android.media.MediaPlayer
 import android.net.Uri
 import android.provider.CalendarContract
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,8 +48,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.core.content.FileProvider
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -866,9 +871,15 @@ fun RecycleBinScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun CompactItemRowCard(item: CollectionItem, onClick: () -> Unit) {
+fun CompactItemRowCard(
+    item: CollectionItem,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+) {
     val c = OneUi.colors
+    val haptic = LocalHapticFeedback.current
     val imageModel: Any? = when {
         item.localMediaPath.isNotBlank() && File(item.localMediaPath).exists() &&
             (item.type == ItemType.SCREENSHOT || item.type == ItemType.IMAGE) -> File(item.localMediaPath)
@@ -881,7 +892,15 @@ fun CompactItemRowCard(item: CollectionItem, onClick: () -> Unit) {
             .fillMaxWidth()
             .clip(OneUiShapes.Card)
             .background(c.surface)
-            .recoilClickable(RecoilKind.Card, OneUiShapes.Card, onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick?.let { cb ->
+                    {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        cb()
+                    }
+                },
+            )
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1001,18 +1020,31 @@ private fun copyToClipboard(context: Context, text: String) {
     cm.setPrimaryClip(ClipData.newPlainText("My Collection", text))
 }
 
-private fun shareItem(context: Context, item: CollectionItem) {
+fun shareItem(context: Context, item: CollectionItem) {
     val text = buildString {
         appendLine(item.title)
         if (item.aiSummary.isNotBlank()) appendLine(item.aiSummary)
         if (item.sourceUrl.isNotBlank()) appendLine(item.sourceUrl)
         if (item.bodyText.isNotBlank()) appendLine(item.bodyText)
     }.trim()
-    val intent = Intent(Intent.ACTION_SEND).apply {
-        type = "text/plain"
-        putExtra(Intent.EXTRA_SUBJECT, item.title)
-        putExtra(Intent.EXTRA_TEXT, text)
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    val mediaFile = item.localMediaPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+    val intent = if (mediaFile != null) {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", mediaFile)
+        Intent(Intent.ACTION_SEND).apply {
+            type = item.mimeType.ifBlank { "image/*" }
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, item.title)
+            if (text.isNotBlank()) putExtra(Intent.EXTRA_TEXT, text)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    } else {
+        Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, item.title)
+            putExtra(Intent.EXTRA_TEXT, text)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
     }
-    context.startActivity(Intent.createChooser(intent, "Share from My Collection").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    context.startActivity(Intent.createChooser(intent, "Share").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }

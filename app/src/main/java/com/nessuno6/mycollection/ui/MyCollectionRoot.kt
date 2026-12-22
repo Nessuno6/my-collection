@@ -2,8 +2,10 @@ package com.nessuno6.mycollection.ui
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,8 +57,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -114,7 +119,9 @@ fun MyCollectionRoot(
     var captureTargetPrivate by rememberSaveable { mutableStateOf(false) }
     var showCreateCollectionModal by rememberSaveable { mutableStateOf(false) }
     var assignCollectionTargetIds by remember { mutableStateOf<List<String>?>(null) }
+    var contextMenuItem by remember { mutableStateOf<CollectionItem?>(null) }
     var overflowExpanded by remember { mutableStateOf(false) }
+    val androidContext = LocalContext.current
 
     if (externalCaptureRequest != null && captureModalMode == null) {
         captureModalMode = externalCaptureRequest
@@ -170,6 +177,7 @@ fun MyCollectionRoot(
                     onTestGeminiKey = vm::testGeminiApiKey,
                     onDeleteGeminiKey = vm::deleteGeminiApiKey,
                     onSetGeminiModel = vm::setGeminiModel,
+                    onSetThinkingLevel = vm::setThinkingLevel,
                     onRefreshModels = { vm.refreshAvailableModels(silent = false) },
                     onRequestSiPermission = onRequestSiPermission,
                     onOpenSystemIntelligence = vm::openSystemIntelligenceApp,
@@ -326,6 +334,7 @@ fun MyCollectionRoot(
                             onOpenCreateCollection = { showCreateCollectionModal = true },
                             onAssignSelectedToCollection = { ids -> assignCollectionTargetIds = ids },
                             onRequestSiPermission = onRequestSiPermission,
+                            onLongPressItem = { item -> contextMenuItem = item },
                         )
                     }
 
@@ -408,6 +417,71 @@ fun MyCollectionRoot(
             onCreateNew = { showCreateCollectionModal = true },
             onDismiss = { assignCollectionTargetIds = null },
         )
+    }
+
+    contextMenuItem?.let { item ->
+        OneUiModalPanel(
+            onDismiss = { contextMenuItem = null },
+            title = item.title,
+        ) {
+            com.nessuno6.mycollection.oneui.OneUiCardGroup {
+                com.nessuno6.mycollection.oneui.OneUiListRow(
+                    title = "Analyze now",
+                    leadingIcon = painterResource(R.drawable.oui_tw_ic_ai_assistant),
+                    showDivider = true,
+                    onClick = {
+                        contextMenuItem = null
+                        vm.analyzeItemWithGemini(item.id)
+                    },
+                )
+                com.nessuno6.mycollection.oneui.OneUiListRow(
+                    title = "Share",
+                    leadingIcon = painterResource(R.drawable.mc_ic_share),
+                    showDivider = true,
+                    onClick = {
+                        contextMenuItem = null
+                        shareItem(androidContext, item)
+                    },
+                )
+                com.nessuno6.mycollection.oneui.OneUiListRow(
+                    title = "Move to collection",
+                    leadingIcon = painterResource(R.drawable.mc_ic_collections),
+                    showDivider = true,
+                    onClick = {
+                        contextMenuItem = null
+                        assignCollectionTargetIds = listOf(item.id)
+                    },
+                )
+                com.nessuno6.mycollection.oneui.OneUiListRow(
+                    title = if (item.isPrivate) "Move out of Private" else "Move to Private",
+                    leadingIcon = painterResource(R.drawable.mc_ic_lock),
+                    showDivider = true,
+                    onClick = {
+                        contextMenuItem = null
+                        vm.setItemsPrivate(listOf(item.id), !item.isPrivate)
+                    },
+                )
+                com.nessuno6.mycollection.oneui.OneUiListRow(
+                    title = "Select",
+                    leadingIcon = painterResource(R.drawable.mc_ic_check),
+                    showDivider = true,
+                    onClick = {
+                        contextMenuItem = null
+                        vm.toggleSelectionMode(true)
+                        vm.toggleSelectId(item.id)
+                    },
+                )
+                com.nessuno6.mycollection.oneui.OneUiListRow(
+                    title = "Delete",
+                    leadingIcon = painterResource(R.drawable.mc_ic_trash),
+                    showDivider = false,
+                    onClick = {
+                        contextMenuItem = null
+                        vm.moveItemsToTrash(listOf(item.id))
+                    },
+                )
+            }
+        }
     }
 }
 
@@ -539,6 +613,7 @@ private fun MainTabContentShell(
     onOpenCreateCollection: () -> Unit,
     onAssignSelectedToCollection: (List<String>) -> Unit,
     onRequestSiPermission: () -> Unit,
+    onLongPressItem: (CollectionItem) -> Unit,
 ) {
     val c = OneUi.colors
     val hazeState = remember { HazeState() }
@@ -828,6 +903,7 @@ private fun MainTabContentShell(
                                             if (state.selectionMode) vm.toggleSelectId(item.id)
                                             else vm.selectItem(item.id)
                                         },
+                                        onLongClick = { onLongPressItem(item) },
                                     )
                                 }
                                 repeat(gridCols - rowItems.size) {
@@ -1245,6 +1321,7 @@ private fun MainTabContentShell(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CollectionGridCard(
     item: CollectionItem,
@@ -1254,8 +1331,10 @@ private fun CollectionGridCard(
     isSelected: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
 ) {
     val c = OneUi.colors
+    val haptic = LocalHapticFeedback.current
     val imageModel: Any? = when {
         item.localMediaPath.isNotBlank() && File(item.localMediaPath).exists() &&
             (item.type == ItemType.SCREENSHOT || item.type == ItemType.IMAGE) -> File(item.localMediaPath)
@@ -1272,7 +1351,13 @@ private fun CollectionGridCard(
                 if (isSelected) Modifier.border(2.dp, c.accent, OneUiShapes.Card)
                 else Modifier,
             )
-            .recoilClickable(RecoilKind.Card, OneUiShapes.Card, onClick = onClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongClick()
+                },
+            ),
     ) {
         if (imageModel != null) {
             Box(

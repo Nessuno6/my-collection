@@ -83,6 +83,30 @@ class EncryptedKeyStore(context: Context) {
     }
 }
 
+enum class ThinkingLevel(val apiValue: String?, val label: String) {
+    AUTO(null, "Auto"),
+    MINIMAL("MINIMAL", "Minimal"),
+    LOW("LOW", "Low"),
+    MEDIUM("MEDIUM", "Medium"),
+    HIGH("HIGH", "High"),
+    XHIGH("XHIGH", "XHigh"),
+    ;
+
+    companion object {
+        fun fromName(raw: String?): ThinkingLevel =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: AUTO
+    }
+}
+
+data class GeminiModelOption(
+    val id: String,
+    val displayName: String,
+    val group: String,
+    val supportsThinking: Boolean = true,
+    val supportsXHigh: Boolean = false,
+    val defaultThinking: ThinkingLevel = ThinkingLevel.MEDIUM,
+)
+
 class CollectionPreferences(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("my_collection_prefs", Context.MODE_PRIVATE)
 
@@ -90,9 +114,18 @@ class CollectionPreferences(context: Context) {
         get() = prefs.getString("gemini_model", DEFAULT_GEMINI_MODEL).orEmpty().ifBlank { DEFAULT_GEMINI_MODEL }
         set(value) = prefs.edit().putString("gemini_model", value.trim().ifBlank { DEFAULT_GEMINI_MODEL }).apply()
 
-    var deepGeminiModel: String
-        get() = prefs.getString("deep_gemini_model", DEFAULT_DEEP_MODEL).orEmpty().ifBlank { DEFAULT_DEEP_MODEL }
-        set(value) = prefs.edit().putString("deep_gemini_model", value.trim().ifBlank { DEFAULT_DEEP_MODEL }).apply()
+    fun getThinkingLevel(modelId: String): ThinkingLevel {
+        val stored = prefs.getString("thinking_level_$modelId", null)
+        if (stored != null) return ThinkingLevel.fromName(stored)
+        return MODEL_CATALOG.firstOrNull { it.id == modelId }?.defaultThinking ?: ThinkingLevel.AUTO
+    }
+
+    fun setThinkingLevel(modelId: String, level: ThinkingLevel) {
+        prefs.edit().putString("thinking_level_$modelId", level.name).apply()
+    }
+
+    fun getAllThinkingLevels(modelIds: Collection<String>): Map<String, ThinkingLevel> =
+        modelIds.associateWith { getThinkingLevel(it) }
 
     var autoAnalyzeOnCapture: Boolean
         get() = prefs.getBoolean("auto_analyze_capture", false)
@@ -123,17 +156,17 @@ class CollectionPreferences(context: Context) {
         set(value) = prefs.edit().putInt("active_key_cursor", value.coerceAtLeast(0)).apply()
 
     companion object {
-        const val DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
-        const val DEFAULT_DEEP_MODEL = "gemini-3.1-pro-preview"
-        val PRESET_MODELS = listOf(
-            "gemini-flash-latest",
-            "gemini-3.8-flash",
-            "gemini-3.5-flash-lite",
-            "gemini-3.1-pro-preview",
-            "gemini-4-hydrogen",
-            "gemini-4-neon",
-            "gemini-4-carbon",
-            "gemma-4-31b-it",
+        const val DEFAULT_GEMINI_MODEL = "gemini-helium"
+        val MODEL_CATALOG = listOf(
+            GeminiModelOption("gemini-helium", "Gemini Helium", "Gemini 4", supportsThinking = true, supportsXHigh = true, defaultThinking = ThinkingLevel.HIGH),
+            GeminiModelOption("gemini-4-neon", "Gemini 4 Neon", "Gemini 4", supportsThinking = true, supportsXHigh = true, defaultThinking = ThinkingLevel.HIGH),
+            GeminiModelOption("gemini-4-carbon", "Gemini 4 Carbon", "Gemini 4", supportsThinking = true, supportsXHigh = true, defaultThinking = ThinkingLevel.HIGH),
+            GeminiModelOption("gemini-4-hydrogen", "Gemini 4 Hydrogen", "Gemini 4", supportsThinking = true, supportsXHigh = false, defaultThinking = ThinkingLevel.MEDIUM),
+            GeminiModelOption("gemini-3.8-flash", "Gemini 3.8 Flash", "Gemini 3", supportsThinking = true, supportsXHigh = false, defaultThinking = ThinkingLevel.MEDIUM),
+            GeminiModelOption("gemini-3.1-pro-preview", "Gemini 3.1 Pro", "Gemini 3", supportsThinking = true, supportsXHigh = false, defaultThinking = ThinkingLevel.HIGH),
+            GeminiModelOption("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", "Gemini 3", supportsThinking = true, supportsXHigh = false, defaultThinking = ThinkingLevel.LOW),
+            GeminiModelOption("gemma-4-31b-it", "Gemma 4 31B", "Open", supportsThinking = false, supportsXHigh = false, defaultThinking = ThinkingLevel.AUTO),
         )
+        val PRESET_MODELS: List<String> = MODEL_CATALOG.map { it.id }
     }
 }
