@@ -78,8 +78,8 @@ fun QuickCaptureModal(
         CaptureModalMode.HUB -> {
             OneUiModalPanel(
                 onDismiss = onDismiss,
-                title = "Add to My Collection",
-                subtitle = if (saveAsPrivate) "Saving to Private Collection" else "Capture anything — Gemini organizes it automatically",
+                title = "Add",
+                subtitle = if (saveAsPrivate) "Private Collection" else null,
             ) {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -90,8 +90,7 @@ fun QuickCaptureModal(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         CaptureActionTile(
-                            title = "Screenshot / Photo",
-                            subtitle = "OCR & AI tags",
+                            title = "Photo",
                             iconRes = R.drawable.oui_ic_screen_capture,
                             accent = MyCollectionBrand.Purple,
                             modifier = Modifier.weight(1f),
@@ -101,8 +100,7 @@ fun QuickCaptureModal(
                             },
                         )
                         CaptureActionTile(
-                            title = "Voice Memo",
-                            subtitle = "Transcribe & summarize",
+                            title = "Voice",
                             iconRes = R.drawable.oui_ic_foldable_voice,
                             accent = MyCollectionBrand.Pink,
                             modifier = Modifier.weight(1f),
@@ -121,15 +119,13 @@ fun QuickCaptureModal(
                     ) {
                         CaptureActionTile(
                             title = "Link or Note",
-                            subtitle = "URL preview & text",
                             iconRes = R.drawable.mc_ic_link,
                             accent = MyCollectionBrand.Orange,
                             modifier = Modifier.weight(1f),
                             onClick = { mode = CaptureModalMode.NOTE_OR_LINK },
                         )
                         CaptureActionTile(
-                            title = "File / PDF",
-                            subtitle = "Docs & attachments",
+                            title = "File",
                             iconRes = R.drawable.mc_ic_file,
                             accent = OneUi.colors.accent,
                             modifier = Modifier.weight(1f),
@@ -142,8 +138,7 @@ fun QuickCaptureModal(
                     Spacer(Modifier.height(2.dp))
                     OneUiCardGroup {
                         OneUiListRow(
-                            title = "Sync System Intelligence screenshots",
-                            summary = "Pull recent screenshots & OCR from System Intelligence",
+                            title = "Sync screenshots",
                             leadingIcon = painterResource(R.drawable.oui_ic_category_utilities),
                             leadingCircleColor = OneUi.colors.accent,
                             showDivider = true,
@@ -153,8 +148,7 @@ fun QuickCaptureModal(
                             },
                         )
                         OneUiSwitchRow(
-                            title = "Save directly to Private Collection",
-                            summary = "Hidden behind biometric lock",
+                            title = "Save to Private",
                             checked = saveAsPrivate,
                             onCheckedChange = { saveAsPrivate = it },
                             leadingIcon = painterResource(R.drawable.mc_ic_lock),
@@ -172,13 +166,12 @@ fun QuickCaptureModal(
             val c = OneUi.colors
             OneUiModalPanel(
                 onDismiss = onDismiss,
-                title = "Save link or note",
-                subtitle = "Paste a URL, flight code, address, or snippet",
+                title = "New note",
             ) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text("Title (optional — Gemini can generate)") },
+                    label = { Text("Title") },
                     singleLine = true,
                     shape = OneUiShapes.TileSmall,
                     colors = OutlinedTextFieldDefaults.colors(
@@ -191,7 +184,7 @@ fun QuickCaptureModal(
                 OutlinedTextField(
                     value = body,
                     onValueChange = { body = it },
-                    label = { Text("URL, text snippet, or note") },
+                    label = { Text("Link or text") },
                     minLines = 4,
                     maxLines = 8,
                     shape = OneUiShapes.TileSmall,
@@ -237,7 +230,6 @@ fun QuickCaptureModal(
 @Composable
 private fun CaptureActionTile(
     title: String,
-    subtitle: String,
     iconRes: Int,
     accent: Color,
     modifier: Modifier = Modifier,
@@ -267,7 +259,6 @@ private fun CaptureActionTile(
         }
         Spacer(Modifier.height(10.dp))
         Text(title, style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold), color = c.onSurface, maxLines = 1)
-        Text(subtitle, style = OneUi.type.caption, color = c.onSurfaceVariant, maxLines = 1)
     }
 }
 
@@ -315,8 +306,8 @@ private fun VoiceCapturePanel(
             recorder.stopAndDiscard()
             onCancel()
         },
-        title = "Voice Memo",
-        subtitle = if (saveAsPrivate) "Recording into Private Collection" else "Gemini will transcribe & summarize when saved",
+        title = "Voice",
+        subtitle = if (saveAsPrivate) "Private" else null,
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
@@ -398,7 +389,6 @@ fun CreateCollectionModal(
     OneUiModalPanel(
         onDismiss = onDismiss,
         title = "New Collection",
-        subtitle = "Group screenshots, links, voice memos, and notes",
     ) {
         OutlinedTextField(
             value = name,
@@ -471,7 +461,6 @@ fun AssignCollectionModal(
     OneUiModalPanel(
         onDismiss = onDismiss,
         title = "Move to Collection",
-        subtitle = "Choose a destination or remove from collection",
     ) {
         Column(
             modifier = Modifier

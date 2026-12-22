@@ -588,14 +588,9 @@ private fun MainTabContentShell(
             MainTab.ASK_AI -> "Ask AI"
         }
         val heroSubtitle = when (state.selectedTab) {
-            MainTab.ALL -> buildString {
-                append("${state.items.size} items")
-                if (state.siStatus == SiConnectionStatus.CONNECTED) {
-                    append(" • System Intelligence linked")
-                }
-            }
-            MainTab.COLLECTIONS -> "${state.collections.size} collections"
-            MainTab.ASK_AI -> if (state.geminiKeys.any { it.enabled }) "Gemini ${state.geminiModel}" else "Add Gemini API key in Settings"
+            MainTab.ALL -> if (state.items.isEmpty()) null else "${state.items.size} items"
+            MainTab.COLLECTIONS -> if (state.collections.isEmpty()) null else "${state.collections.size} collections"
+            MainTab.ASK_AI -> null
         }
 
         LazyColumn(
@@ -630,8 +625,10 @@ private fun MainTabContentShell(
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Text(heroTitle, style = OneUi.type.hero, color = c.onSurface, textAlign = TextAlign.Center)
-                            Spacer(Modifier.height(6.dp))
-                            Text(heroSubtitle, style = OneUi.type.heroSubtitle, color = c.onSurfaceVariant)
+                            if (heroSubtitle != null) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(heroSubtitle, style = OneUi.type.heroSubtitle, color = c.onSurfaceVariant)
+                            }
                         }
                         Row(
                             modifier = Modifier
@@ -689,30 +686,25 @@ private fun MainTabContentShell(
                         }
                     }
 
-                    // Setup suggestion card (Gemini API Key or System Intelligence)
+                    // Compact setup prompt only when needed
                     val needsGeminiKey = state.geminiKeys.none { it.enabled }
                     val needsSi = state.siStatus != SiConnectionStatus.CONNECTED
                     if (!state.dismissedSetupBanner && (needsGeminiKey || needsSi)) {
                         item(key = "setup-suggestion") {
                             val title = when {
-                                needsGeminiKey -> "Connect your Gemini API Keys"
+                                needsGeminiKey -> "Add Gemini API key"
                                 state.siStatus == SiConnectionStatus.PERMISSION_REQUIRED -> "Connect System Intelligence"
-                                state.siStatus == SiConnectionStatus.LOCKED_IN_SI -> "Allow My Collection in System Intelligence"
-                                else -> "Install System Intelligence"
-                            }
-                            val body = when {
-                                needsGeminiKey -> "Add your Gemini API key(s) to unlock automatic titles, multimodal OCR, voice transcription, smart collections, and Ask AI."
-                                state.siStatus == SiConnectionStatus.PERMISSION_REQUIRED -> "Grant 'Access indexed files' to sync screenshots and run hybrid NPU semantic search."
-                                else -> "Open System Intelligence > Privacy & Connected Apps to approve My Collection."
+                                state.siStatus == SiConnectionStatus.LOCKED_IN_SI -> "Allow in System Intelligence"
+                                else -> "System Intelligence"
                             }
                             val cta = when {
-                                needsGeminiKey -> "Add Gemini Key"
-                                state.siStatus == SiConnectionStatus.PERMISSION_REQUIRED -> "Grant Access"
-                                else -> "Open System Intelligence"
+                                needsGeminiKey -> "Settings"
+                                state.siStatus == SiConnectionStatus.PERMISSION_REQUIRED -> "Allow"
+                                else -> "Open"
                             }
                             OneUiSuggestionCard(
                                 title = title,
-                                body = body,
+                                body = null,
                                 cta = cta,
                                 closeIcon = painterResource(R.drawable.mc_ic_close),
                                 onCta = {
@@ -779,7 +771,7 @@ private fun MainTabContentShell(
                                                 )
                                             }
                                             Spacer(Modifier.width(6.dp))
-                                            Text("Sync SI", style = OneUi.type.chip, color = c.accent)
+                                            Text("Sync", style = OneUi.type.chip, color = c.accent)
                                         }
                                     }
                                 }
@@ -876,12 +868,12 @@ private fun MainTabContentShell(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                "Smart & manual collections",
+                                "Collections",
                                 style = OneUi.type.sectionLabel,
                                 color = c.onSurfaceVariant,
                                 modifier = Modifier.padding(start = 10.dp),
                             )
-                            OneUiCapsuleButton("+ New Collection", onClick = onOpenCreateCollection)
+                            OneUiCapsuleButton("New", onClick = onOpenCreateCollection)
                         }
                     }
 
@@ -902,16 +894,9 @@ private fun MainTabContentShell(
                                     modifier = Modifier.size(52.dp),
                                 )
                                 Spacer(Modifier.height(12.dp))
-                                Text("No collections yet", style = OneUi.type.sectionHeader, color = c.onSurface)
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    "Gemini automatically creates smart collections as you capture screenshots, links, and voice memos — or create your own now.",
-                                    style = OneUi.type.body,
-                                    color = c.onSurfaceVariant,
-                                    textAlign = TextAlign.Center,
-                                )
-                                Spacer(Modifier.height(16.dp))
-                                BrandGradientCapsuleButton("Create Collection", onClick = onOpenCreateCollection)
+                                Text("No collections", style = OneUi.type.sectionHeader, color = c.onSurface)
+                                Spacer(Modifier.height(14.dp))
+                                BrandGradientCapsuleButton("New collection", onClick = onOpenCreateCollection)
                             }
                         }
                     } else {
@@ -968,7 +953,7 @@ private fun MainTabContentShell(
                         if (state.searchSiResults.isNotEmpty()) {
                             item(key = "si-search-hdr") {
                                 Text(
-                                    "From System Intelligence (On-Device NPU)",
+                                    "System Intelligence",
                                     style = OneUi.type.sectionLabel,
                                     color = c.accent,
                                     modifier = Modifier.padding(start = 10.dp, top = 6.dp),
@@ -1009,20 +994,12 @@ private fun MainTabContentShell(
                                     )
                                 }
                                 Spacer(Modifier.height(14.dp))
-                                Text("Ask your Collection", style = OneUi.type.sectionHeader, color = c.onSurface)
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    "Search in natural language across your saved screenshots, voice memos, links, notes, and your System Intelligence index.",
-                                    style = OneUi.type.body,
-                                    color = c.onSurfaceVariant,
-                                    textAlign = TextAlign.Center,
-                                )
-                                Spacer(Modifier.height(16.dp))
+                                Text("Ask AI", style = OneUi.type.sectionHeader, color = c.onSurface)
+                                Spacer(Modifier.height(14.dp))
                                 val prompts = listOf(
-                                    "Summarize my recent screenshots",
-                                    "What links or articles did I save?",
-                                    "Find any codes, dates, or events",
-                                    "What is in my voice memos?",
+                                    "Summarize recent screenshots",
+                                    "Find saved links",
+                                    "Upcoming dates or codes",
                                 )
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                     prompts.forEach { p ->
@@ -1104,7 +1081,7 @@ private fun MainTabContentShell(
                                 ) {
                                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MyCollectionBrand.Pink)
                                     Spacer(Modifier.width(10.dp))
-                                    Text("Gemini is searching your collection…", style = OneUi.type.listSecondary, color = c.onSurfaceVariant)
+                                    Text("Searching…", style = OneUi.type.listSecondary, color = c.onSurfaceVariant)
                                 }
                             }
                         }
@@ -1217,7 +1194,7 @@ private fun MainTabContentShell(
                     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                         if (state.searchQuery.isEmpty()) {
                             Text(
-                                "Search or ask Gemini anything…",
+                                "Search or ask…",
                                 style = OneUi.type.body,
                                 color = c.onSurfaceVariant,
                                 maxLines = 1,
@@ -1536,17 +1513,17 @@ private fun CollectionFolderCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        val subtitle = collection.aiSummary.ifBlank {
-            collection.description.ifBlank { if (collection.isAuto) "AI Smart Collection" else "Manual Collection" }
+        val subtitle = collection.aiSummary.ifBlank { collection.description }
+        if (subtitle.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                subtitle,
+                style = OneUi.type.caption,
+                color = c.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
-        Spacer(Modifier.height(4.dp))
-        Text(
-            subtitle,
-            style = OneUi.type.caption,
-            color = c.onSurfaceVariant,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 
@@ -1621,20 +1598,13 @@ private fun EmptyCollectionState(
             )
         }
         Spacer(Modifier.height(16.dp))
-        Text("Your smart memory vault", style = OneUi.type.sectionHeader, color = c.onSurface)
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "Save screenshots, voice memos, web links, and notes — or sync directly from System Intelligence. Gemini automatically titles, tags, and organizes everything.",
-            style = OneUi.type.body,
-            color = c.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(18.dp))
+        Text("Nothing saved yet", style = OneUi.type.sectionHeader, color = c.onSurface)
+        Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            BrandGradientCapsuleButton("Capture", icon = painterResource(R.drawable.mc_ic_add), onClick = onCapture)
-            OneUiCapsuleButton("Voice Memo", onClick = onVoice)
+            BrandGradientCapsuleButton("Add", icon = painterResource(R.drawable.mc_ic_add), onClick = onCapture)
+            OneUiCapsuleButton("Voice", onClick = onVoice)
         }
-        Spacer(Modifier.height(10.dp))
-        OneUiTextButton("Sync from System Intelligence", onClick = onSyncSi)
+        Spacer(Modifier.height(8.dp))
+        OneUiTextButton("Sync", onClick = onSyncSi)
     }
 }

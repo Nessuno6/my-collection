@@ -81,7 +81,6 @@ fun SettingsScreen(
     ) {
         OneUiSubpageHeader(
             title = "Settings",
-            subtitle = "My Collection • Gemini AI & System Intelligence",
             onBack = onBack,
         )
 
@@ -90,13 +89,13 @@ fun SettingsScreen(
             contentPadding = PaddingValues(horizontal = OneUiDimens.PageMargin, vertical = 4.dp),
         ) {
             // ─── Gemini API Keys ────────────────────────────────────────────────
-            item { OneUiSectionLabel("Gemini API Keys (AES-256 Encrypted)") }
+            item { OneUiSectionLabel("Gemini") }
             item {
                 OneUiCardGroup {
                     if (state.geminiKeys.isEmpty()) {
                         OneUiListRow(
-                            title = "No Gemini API keys added",
-                            summary = "Add one or more Gemini API keys from Google AI Studio. Multiple keys rotate automatically if one hits quota.",
+                            title = "API keys",
+                            summary = "None added",
                             leadingIcon = painterResource(R.drawable.mc_ic_key),
                             leadingCircleColor = MyCollectionBrand.Purple,
                             showDivider = true,
@@ -105,9 +104,8 @@ fun SettingsScreen(
                     } else {
                         state.geminiKeys.forEach { entry ->
                             val statusText = when {
-                                state.testingKeyId == entry.id -> "Testing connection…"
-                                entry.lastError.isNotBlank() -> "Error: ${entry.lastError}"
-                                entry.lastUsedMs > 0L -> "${entry.maskedKey()} • Verified ${formatRelativeTime(entry.lastUsedMs)}"
+                                state.testingKeyId == entry.id -> "Checking…"
+                                entry.lastError.isNotBlank() -> entry.lastError
                                 else -> entry.maskedKey()
                             }
                             OneUiListRow(
@@ -145,8 +143,7 @@ fun SettingsScreen(
                     }
 
                     OneUiListRow(
-                        title = "Add Gemini API key",
-                        summary = "Supports multi-key failover rotation",
+                        title = "Add API key",
                         leadingIcon = painterResource(R.drawable.mc_ic_add),
                         leadingCircleColor = MyCollectionBrand.Pink,
                         showDivider = true,
@@ -159,7 +156,7 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Gemini model: ${state.geminiModel}",
+                                text = "Model",
                                 style = OneUi.type.listSecondary,
                                 color = c.onSurfaceVariant,
                                 modifier = Modifier.weight(1f),
@@ -188,26 +185,26 @@ fun SettingsScreen(
             item {
                 val (siTitle, siSummary, siActionLabel, siAction) = when (state.siStatus) {
                     SiConnectionStatus.CONNECTED -> Quad(
-                        "Connected to System Intelligence",
-                        "${state.siStats?.totalItems ?: 0} indexed items • ${state.siStats?.embeddedItems ?: 0} NPU embeddings",
-                        if (state.isSyncingSi) "Syncing…" else "Sync now",
+                        "Connected",
+                        "${state.siStats?.totalItems ?: 0} items",
+                        if (state.isSyncingSi) "Syncing…" else "Sync",
                         onSyncSiNow,
                     )
                     SiConnectionStatus.PERMISSION_REQUIRED -> Quad(
-                        "Permission required",
-                        "Grant 'Access indexed files' to connect My Collection to System Intelligence.",
-                        "Grant",
+                        "Permission needed",
+                        "Access indexed files",
+                        "Allow",
                         onRequestSiPermission,
                     )
                     SiConnectionStatus.LOCKED_IN_SI -> Quad(
-                        "Approval needed in System Intelligence",
-                        "Open System Intelligence > Privacy & Connected Apps, disable Global Lock, and allow My Collection.",
-                        "Open app",
+                        "Locked",
+                        "Allow in System Intelligence",
+                        "Open",
                         onOpenSystemIntelligence,
                     )
                     SiConnectionStatus.NOT_INSTALLED -> Quad(
-                        "System Intelligence not installed",
-                        "Install your System Intelligence app for NPU on-device indexing and screenshot sync.",
+                        "Not installed",
+                        null,
                         "Retry",
                         onSyncSiNow,
                     )
@@ -227,15 +224,14 @@ fun SettingsScreen(
                         onClick = siAction,
                     )
                     OneUiSwitchRow(
-                        title = "Include System Intelligence in Ask AI",
-                        summary = "Search your on-device photos, docs, notifications, and calendar alongside My Collection",
+                        title = "Include in Ask AI",
                         checked = state.includeSiInAskAi,
                         onCheckedChange = onSetIncludeSiInAskAi,
                         showDivider = true,
                     )
                     OneUiSwitchRow(
                         title = "Auto-sync screenshots",
-                        summary = if (state.lastSiSyncMs > 0L) "Last synced ${formatRelativeTime(state.lastSiSyncMs)}" else "Automatically pull new screenshots from System Intelligence",
+                        summary = if (state.lastSiSyncMs > 0L) "Synced ${formatRelativeTime(state.lastSiSyncMs)}" else null,
                         checked = state.autoSyncSiScreenshots,
                         onCheckedChange = onSetAutoSyncSiScreenshots,
                         showDivider = false,
@@ -244,12 +240,11 @@ fun SettingsScreen(
             }
 
             // ─── Capture & Privacy ──────────────────────────────────────────────
-            item { OneUiSectionLabel("Capture & Privacy") }
+            item { OneUiSectionLabel("General") }
             item {
                 OneUiCardGroup {
                     OneUiSwitchRow(
-                        title = "Auto-analyze new captures",
-                        summary = "Automatically generate titles, summaries, tags, and contextual actions with Gemini",
+                        title = "Auto-analyze captures",
                         checked = state.autoAnalyzeOnCapture,
                         onCheckedChange = onSetAutoAnalyze,
                         leadingIcon = painterResource(R.drawable.oui_tw_ic_ai_assistant),
@@ -257,32 +252,24 @@ fun SettingsScreen(
                         showDivider = true,
                     )
                     OneUiSwitchRow(
-                        title = "Block screenshots in Private Collection",
-                        summary = "Applies FLAG_SECURE whenever Private Collection is open",
+                        title = "Block screenshots in Private",
                         checked = state.screenPrivacyInPrivateVault,
                         onCheckedChange = onSetScreenPrivacyInPrivateVault,
                         leadingIcon = painterResource(R.drawable.oui_ic_category_security_privacy),
                         leadingCircleColor = MyCollectionBrand.Pink,
-                        showDivider = true,
-                    )
-                    OneUiListRow(
-                        title = "Capture shortcuts",
-                        summary = "Share from any app -> Save to My Collection • Add the Quick Settings tile • Long-press the app icon for Voice Memo, Quick Note, or Private Collection.",
-                        leadingIcon = painterResource(R.drawable.oui_ic_category_capture),
-                        leadingCircleColor = c.accent,
                         showDivider = false,
                     )
                 }
             }
 
             // ─── In-App GitHub Auto-Updates ─────────────────────────────────────
-            item { OneUiSectionLabel("About & Auto-Updates") }
+            item { OneUiSectionLabel("About") }
             item {
                 OneUiCardGroup {
                     OneUiListRow(
-                        title = "My Collection v${BuildConfig.VERSION_NAME}",
-                        value = if (state.updateInfo?.hasUpdate == true) "Update ${state.updateInfo.latestVersion} available" else "Checks GitHub every 24 hours",
-                        summary = "Last checked: ${formatRelativeTime(state.lastUpdateCheckMs)} • github.com/${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}",
+                        title = "Version ${BuildConfig.VERSION_NAME}",
+                        value = if (state.updateInfo?.hasUpdate == true) "Update ${state.updateInfo.latestVersion} available" else null,
+                        summary = if (state.lastUpdateCheckMs > 0L) "Checked ${formatRelativeTime(state.lastUpdateCheckMs)}" else null,
                         leadingIcon = painterResource(R.drawable.oui_ic_info),
                         leadingCircleColor = c.accent,
                         showDivider = state.updateInfo?.hasUpdate == true,
@@ -299,12 +286,6 @@ fun SettingsScreen(
                     val update = state.updateInfo
                     if (update != null && update.hasUpdate) {
                         Column(Modifier.padding(16.dp)) {
-                            Text(
-                                text = "Release notes (${update.latestVersion})",
-                                style = OneUi.type.sectionLabel,
-                                color = c.onSurface,
-                            )
-                            Spacer(Modifier.height(4.dp))
                             Text(update.releaseNotes, style = OneUi.type.listSecondary, color = c.onSurfaceVariant)
                             Spacer(Modifier.height(12.dp))
                             if (state.isDownloadingUpdate) {
@@ -315,7 +296,7 @@ fun SettingsScreen(
                                 )
                             } else if (update.apkDownloadUrl != null) {
                                 BrandGradientCapsuleButton(
-                                    text = "Download & Install v${update.latestVersion}",
+                                    text = "Update to ${update.latestVersion}",
                                     icon = painterResource(R.drawable.mc_ic_download),
                                     onClick = onDownloadUpdate,
                                 )
@@ -334,13 +315,12 @@ fun SettingsScreen(
         var apiKey by rememberSaveable { mutableStateOf("") }
         OneUiModalPanel(
             onDismiss = { showAddKeyModal = false },
-            title = "Add Gemini API Key",
-            subtitle = "Stored locally with Android Keystore AES-256-GCM encryption",
+            title = "Add API Key",
         ) {
             OutlinedTextField(
                 value = label,
                 onValueChange = { label = it },
-                label = { Text("Label (e.g. Primary Key, Backup Key)") },
+                label = { Text("Name") },
                 singleLine = true,
                 shape = OneUiShapes.TileSmall,
                 colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = c.accent, unfocusedBorderColor = c.divider),
@@ -350,7 +330,7 @@ fun SettingsScreen(
             OutlinedTextField(
                 value = apiKey,
                 onValueChange = { apiKey = it },
-                label = { Text("Gemini API Key (AIza...)") },
+                label = { Text("API key") },
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 shape = OneUiShapes.TileSmall,
@@ -362,7 +342,7 @@ fun SettingsScreen(
                 OneUiCapsuleButton("Cancel") { showAddKeyModal = false }
                 Spacer(Modifier.width(10.dp))
                 BrandGradientCapsuleButton(
-                    text = "Save & Verify",
+                    text = "Save",
                     enabled = apiKey.trim().length >= 16,
                     onClick = {
                         onAddGeminiKey(label, apiKey)
@@ -377,8 +357,7 @@ fun SettingsScreen(
         var customModel by rememberSaveable { mutableStateOf(state.geminiModel) }
         OneUiModalPanel(
             onDismiss = { showCustomModelModal = false },
-            title = "Custom Gemini Model ID",
-            subtitle = "Enter any Gemini API model identifier",
+            title = "Custom Model",
         ) {
             OutlinedTextField(
                 value = customModel,

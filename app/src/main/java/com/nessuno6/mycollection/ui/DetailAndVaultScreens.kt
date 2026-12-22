@@ -331,7 +331,7 @@ fun ItemDetailPane(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Gemini AI Insights",
+                        text = "Summary",
                         style = OneUi.type.body.copy(fontWeight = FontWeight.Bold),
                         color = c.onSurface,
                         modifier = Modifier.weight(1f),
@@ -344,19 +344,19 @@ fun ItemDetailPane(
                         )
                     } else {
                         OneUiTextButton(
-                            text = if (item.aiSummary.isBlank()) "Analyze" else "Re-analyze",
+                            text = if (item.aiSummary.isBlank()) "Analyze" else "Refresh",
                             onClick = onAnalyzeWithGemini,
                         )
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = item.aiSummary.ifBlank {
-                        "Tap Analyze to extract text, auto-tag, summarize, and detect smart actions with Gemini."
-                    },
-                    style = OneUi.type.body,
-                    color = if (item.aiSummary.isBlank()) c.onSurfaceVariant else c.onSurface,
-                )
+                if (item.aiSummary.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = item.aiSummary,
+                        style = OneUi.type.body,
+                        color = c.onSurface,
+                    )
+                }
 
                 if (item.tags.isNotEmpty()) {
                     Spacer(Modifier.height(12.dp))
@@ -461,16 +461,14 @@ fun ItemDetailPane(
                     onClick = onMoveToCollection,
                 )
                 OneUiListRow(
-                    title = if (item.isPrivate) "Remove from Private Collection" else "Move to Private Collection",
-                    summary = if (item.isPrivate) "Make visible in your main Collection feed" else "Hide behind biometric lock",
+                    title = if (item.isPrivate) "Move out of Private" else "Move to Private",
                     leadingIcon = painterResource(R.drawable.mc_ic_lock),
                     leadingCircleColor = MyCollectionBrand.Pink,
                     showDivider = true,
                     onClick = onTogglePrivate,
                 )
                 OneUiListRow(
-                    title = "Move to Recycle bin",
-                    summary = "Kept for 30 days before permanent deletion",
+                    title = "Delete",
                     leadingIcon = painterResource(R.drawable.mc_ic_trash),
                     leadingCircleColor = c.negative,
                     showDivider = false,
@@ -629,7 +627,7 @@ fun CollectionDetailScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            "AI Collection Summary",
+                            "Summary",
                             style = OneUi.type.body.copy(fontWeight = FontWeight.Bold),
                             color = c.onSurface,
                             modifier = Modifier.weight(1f),
@@ -640,14 +638,14 @@ fun CollectionDetailScreen(
                             OneUiTextButton("Summarize", onClick = onSummarize)
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = collection.aiSummary.ifBlank {
-                            "Tap Summarize to let Gemini synthesize key themes and takeaways across all items in ${collection.name}."
-                        },
-                        style = OneUi.type.body,
-                        color = if (collection.aiSummary.isBlank()) c.onSurfaceVariant else c.onSurface,
-                    )
+                    if (collection.aiSummary.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = collection.aiSummary,
+                            style = OneUi.type.body,
+                            color = c.onSurface,
+                        )
+                    }
                 }
             }
             if (items.isEmpty()) {
@@ -688,7 +686,7 @@ fun PrivateCollectionScreen(
     ) {
         OneUiSubpageHeader(
             title = "Private Collection",
-            subtitle = if (unlocked) "${privateItems.size} hidden items" else "Biometric lock active",
+            subtitle = if (unlocked) "${privateItems.size} items" else null,
             onBack = onBack,
             trailing = if (unlocked) {
                 {
@@ -734,16 +732,9 @@ fun PrivateCollectionScreen(
                         )
                     }
                     Spacer(Modifier.height(18.dp))
-                    Text("Private Collection Locked", style = OneUi.type.toolbarTitle, color = c.onSurface)
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "Sensitive screenshots, notes, and voice memos stored here are hidden from search and protected by biometrics.",
-                        style = OneUi.type.body,
-                        color = c.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                    )
-                    Spacer(Modifier.height(22.dp))
-                    BrandGradientCapsuleButton("Unlock with Biometrics", onClick = onRequestUnlock)
+                    Text("Locked", style = OneUi.type.toolbarTitle, color = c.onSurface)
+                    Spacer(Modifier.height(18.dp))
+                    BrandGradientCapsuleButton("Unlock", onClick = onRequestUnlock)
                 }
             }
         } else if (privateItems.isEmpty()) {
@@ -761,16 +752,9 @@ fun PrivateCollectionScreen(
                         modifier = Modifier.size(64.dp),
                     )
                     Spacer(Modifier.height(14.dp))
-                    Text("No private items yet", style = OneUi.type.sectionHeader, color = c.onSurface)
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "Move any item from your Collection here or tap + to capture directly into Private Collection.",
-                        style = OneUi.type.body,
-                        color = c.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                    )
-                    Spacer(Modifier.height(18.dp))
-                    OneUiCapsuleButton("Add private item", onClick = onQuickAddPrivate)
+                    Text("No private items", style = OneUi.type.sectionHeader, color = c.onSurface)
+                    Spacer(Modifier.height(16.dp))
+                    OneUiCapsuleButton("Add", onClick = onQuickAddPrivate)
                 }
             }
         } else {
@@ -804,7 +788,7 @@ fun RecycleBinScreen(
     ) {
         OneUiSubpageHeader(
             title = "Recycle bin",
-            subtitle = "Items are deleted permanently after 30 days",
+            subtitle = "Deleted after 30 days",
             onBack = onBack,
             trailing = if (trashedItems.isNotEmpty()) {
                 { OneUiTextButton("Empty", onClick = onEmptyBin) }
