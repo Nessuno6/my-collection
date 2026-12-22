@@ -97,7 +97,6 @@ fun SettingsScreen(
                             title = "API keys",
                             summary = "None added",
                             leadingIcon = painterResource(R.drawable.mc_ic_key),
-                            leadingCircleColor = MyCollectionBrand.Purple,
                             showDivider = true,
                             onClick = { showAddKeyModal = true },
                         )
@@ -113,7 +112,6 @@ fun SettingsScreen(
                                 value = if (entry.enabled && entry.lastError.isBlank()) "Active" else null,
                                 summary = statusText,
                                 leadingIcon = painterResource(R.drawable.mc_ic_key),
-                                leadingCircleColor = if (entry.enabled) MyCollectionBrand.Purple else c.onSurfaceTertiary,
                                 showDivider = true,
                                 onClick = { onToggleGeminiKey(entry.id, !entry.enabled) },
                                 trailing = {
@@ -132,7 +130,7 @@ fun SettingsScreen(
                                             Icon(
                                                 painter = painterResource(R.drawable.mc_ic_trash),
                                                 contentDescription = "Delete key",
-                                                tint = c.negative,
+                                                tint = c.onSurfaceVariant,
                                                 modifier = Modifier.size(18.dp),
                                             )
                                         }
@@ -145,7 +143,6 @@ fun SettingsScreen(
                     OneUiListRow(
                         title = "Add API key",
                         leadingIcon = painterResource(R.drawable.mc_ic_add),
-                        leadingCircleColor = MyCollectionBrand.Pink,
                         showDivider = true,
                         onClick = { showAddKeyModal = true },
                     )
@@ -216,7 +213,6 @@ fun SettingsScreen(
                         value = if (state.siStatus == SiConnectionStatus.CONNECTED) "Active" else null,
                         summary = siSummary,
                         leadingIcon = painterResource(R.drawable.oui_ic_category_utilities),
-                        leadingCircleColor = if (state.siStatus == SiConnectionStatus.CONNECTED) c.positive else c.warning,
                         showDivider = true,
                         trailing = {
                             OneUiTextButton(siActionLabel, onClick = siAction)
@@ -248,7 +244,6 @@ fun SettingsScreen(
                         checked = state.autoAnalyzeOnCapture,
                         onCheckedChange = onSetAutoAnalyze,
                         leadingIcon = painterResource(R.drawable.oui_tw_ic_ai_assistant),
-                        leadingCircleColor = MyCollectionBrand.Orange,
                         showDivider = true,
                     )
                     OneUiSwitchRow(
@@ -256,7 +251,6 @@ fun SettingsScreen(
                         checked = state.screenPrivacyInPrivateVault,
                         onCheckedChange = onSetScreenPrivacyInPrivateVault,
                         leadingIcon = painterResource(R.drawable.oui_ic_category_security_privacy),
-                        leadingCircleColor = MyCollectionBrand.Pink,
                         showDivider = false,
                     )
                 }
@@ -271,7 +265,6 @@ fun SettingsScreen(
                         value = if (state.updateInfo?.hasUpdate == true) "Update ${state.updateInfo.latestVersion} available" else null,
                         summary = if (state.lastUpdateCheckMs > 0L) "Checked ${formatRelativeTime(state.lastUpdateCheckMs)}" else null,
                         leadingIcon = painterResource(R.drawable.oui_ic_info),
-                        leadingCircleColor = c.accent,
                         showDivider = state.updateInfo?.hasUpdate == true,
                         trailing = {
                             if (state.isCheckingUpdate) {
