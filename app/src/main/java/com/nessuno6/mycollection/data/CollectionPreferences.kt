@@ -90,6 +90,10 @@ class CollectionPreferences(context: Context) {
         get() = prefs.getString("gemini_model", DEFAULT_GEMINI_MODEL).orEmpty().ifBlank { DEFAULT_GEMINI_MODEL }
         set(value) = prefs.edit().putString("gemini_model", value.trim().ifBlank { DEFAULT_GEMINI_MODEL }).apply()
 
+    var deepGeminiModel: String
+        get() = prefs.getString("deep_gemini_model", DEFAULT_DEEP_MODEL).orEmpty().ifBlank { DEFAULT_DEEP_MODEL }
+        set(value) = prefs.edit().putString("deep_gemini_model", value.trim().ifBlank { DEFAULT_DEEP_MODEL }).apply()
+
     var autoAnalyzeOnCapture: Boolean
         get() = prefs.getBoolean("auto_analyze_capture", false)
         set(value) = prefs.edit().putBoolean("auto_analyze_capture", value).apply()
@@ -99,7 +103,7 @@ class CollectionPreferences(context: Context) {
         set(value) = prefs.edit().putBoolean("include_si_in_ask_ai", value).apply()
 
     var autoSyncSiScreenshots: Boolean
-        get() = prefs.getBoolean("auto_sync_si_screenshots", true)
+        get() = prefs.getBoolean("auto_sync_si_screenshots", false)
         set(value) = prefs.edit().putBoolean("auto_sync_si_screenshots", value).apply()
 
     var screenPrivacyInPrivateVault: Boolean
@@ -119,12 +123,17 @@ class CollectionPreferences(context: Context) {
         set(value) = prefs.edit().putInt("active_key_cursor", value.coerceAtLeast(0)).apply()
 
     companion object {
-        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
+        const val DEFAULT_DEEP_MODEL = "gemini-3.1-pro-preview"
         val PRESET_MODELS = listOf(
-            "gemini-2.5-flash",
-            "gemini-2.5-pro",
-            "gemini-2.5-flash-lite",
-            "gemini-2.0-flash",
+            "gemini-flash-latest",
+            "gemini-3.8-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-pro-preview",
+            "gemini-4-hydrogen",
+            "gemini-4-neon",
+            "gemini-4-carbon",
+            "gemma-4-31b-it",
         )
     }
 }

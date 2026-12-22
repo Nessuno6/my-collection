@@ -80,10 +80,13 @@ data class MyCollectionUiState(
     // Gemini API Keys & Settings
     val geminiKeys: List<GeminiApiKeyEntry> = emptyList(),
     val geminiModel: String = CollectionPreferences.DEFAULT_GEMINI_MODEL,
+    val deepGeminiModel: String = CollectionPreferences.DEFAULT_DEEP_MODEL,
+    val availableModels: List<String> = CollectionPreferences.PRESET_MODELS,
+    val isLoadingModels: Boolean = false,
     val testingKeyId: String? = null,
-    val autoAnalyzeOnCapture: Boolean = true,
+    val autoAnalyzeOnCapture: Boolean = false,
     val includeSiInAskAi: Boolean = true,
-    val autoSyncSiScreenshots: Boolean = true,
+    val autoSyncSiScreenshots: Boolean = false,
     val screenPrivacyInPrivateVault: Boolean = true,
     val dismissedSetupBanner: Boolean = false,
     // Updates
@@ -130,6 +133,7 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                     collections = cols,
                     geminiKeys = keys,
                     geminiModel = prefs.geminiModel,
+                    deepGeminiModel = prefs.deepGeminiModel,
                     autoAnalyzeOnCapture = prefs.autoAnalyzeOnCapture,
                     includeSiInAskAi = prefs.includeSystemIntelligenceInAskAi,
                     autoSyncSiScreenshots = prefs.autoSyncSiScreenshots,
@@ -778,8 +782,9 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
             keyStore.saveKeys(current)
             refreshAll()
             withContext(Dispatchers.Main) {
-                showToast("Encrypted & saved ${entry.label}")
+                showToast("Saved ${entry.label}")
                 testGeminiApiKey(entry.id)
+                refreshAvailableModels(silent = true)
             }
         }
     }
@@ -831,7 +836,30 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
     fun setGeminiModel(model: String) {
         prefs.geminiModel = model
         _state.update { it.copy(geminiModel = prefs.geminiModel) }
-        showToast("Model set to ${prefs.geminiModel}")
+        showToast("Fast model: ${prefs.geminiModel}")
+    }
+
+    fun setDeepGeminiModel(model: String) {
+        prefs.deepGeminiModel = model
+        _state.update { it.copy(deepGeminiModel = prefs.deepGeminiModel) }
+        showToast("Deep model: ${prefs.deepGeminiModel}")
+    }
+
+    fun refreshAvailableModels(silent: Boolean = false) {
+        viewModelScope.launch {
+            _state.update { it.copy(isLoadingModels = true) }
+            gemini.fetchAvailableModels().fold(
+                onSuccess = { fetched ->
+                    val merged = (fetched + CollectionPreferences.PRESET_MODELS).distinct()
+                    _state.update { it.copy(availableModels = merged, isLoadingModels = false) }
+                    if (!silent) showToast("${fetched.size} models loaded")
+                },
+                onFailure = { err ->
+                    _state.update { it.copy(isLoadingModels = false) }
+                    if (!silent) showToast(err.message ?: "Failed to load models")
+                },
+            )
+        }
     }
 
     fun setAutoAnalyzeOnCapture(enabled: Boolean) {

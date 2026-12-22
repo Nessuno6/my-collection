@@ -60,6 +60,8 @@ fun SettingsScreen(
     onTestGeminiKey: (id: String) -> Unit,
     onDeleteGeminiKey: (id: String) -> Unit,
     onSetGeminiModel: (String) -> Unit,
+    onSetDeepGeminiModel: (String) -> Unit,
+    onRefreshModels: () -> Unit,
     onRequestSiPermission: () -> Unit,
     onOpenSystemIntelligence: () -> Unit,
     onSyncSiNow: () -> Unit,
@@ -72,7 +74,7 @@ fun SettingsScreen(
 ) {
     val c = OneUi.colors
     var showAddKeyModal by rememberSaveable { mutableStateOf(false) }
-    var showCustomModelModal by rememberSaveable { mutableStateOf(false) }
+    var customModelTarget by rememberSaveable { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
@@ -153,23 +155,55 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Model",
+                                text = "Fast model",
                                 style = OneUi.type.listSecondary,
                                 color = c.onSurfaceVariant,
                                 modifier = Modifier.weight(1f),
                             )
-                            OneUiTextButton("Custom") { showCustomModelModal = true }
+                            if (state.isLoadingModels) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            } else {
+                                OneUiTextButton("Refresh", onClick = onRefreshModels)
+                            }
+                            OneUiTextButton("Custom") { customModelTarget = "fast" }
                         }
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(6.dp))
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            CollectionPreferences.PRESET_MODELS.forEach { preset ->
+                            state.availableModels.forEach { preset ->
                                 OneUiChip(
                                     text = preset,
                                     selected = state.geminiModel == preset,
                                     onClick = { onSetGeminiModel(preset) },
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Deep model",
+                                style = OneUi.type.listSecondary,
+                                color = c.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            OneUiTextButton("Custom") { customModelTarget = "deep" }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            state.availableModels.forEach { preset ->
+                                OneUiChip(
+                                    text = preset,
+                                    selected = state.deepGeminiModel == preset,
+                                    onClick = { onSetDeepGeminiModel(preset) },
                                 )
                             }
                         }
@@ -346,11 +380,12 @@ fun SettingsScreen(
         }
     }
 
-    if (showCustomModelModal) {
-        var customModel by rememberSaveable { mutableStateOf(state.geminiModel) }
+    customModelTarget?.let { target ->
+        val currentVal = if (target == "deep") state.deepGeminiModel else state.geminiModel
+        var customModel by rememberSaveable(target) { mutableStateOf(currentVal) }
         OneUiModalPanel(
-            onDismiss = { showCustomModelModal = false },
-            title = "Custom Model",
+            onDismiss = { customModelTarget = null },
+            title = if (target == "deep") "Deep model" else "Fast model",
         ) {
             OutlinedTextField(
                 value = customModel,
@@ -363,14 +398,14 @@ fun SettingsScreen(
             )
             Spacer(Modifier.height(16.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                OneUiCapsuleButton("Cancel") { showCustomModelModal = false }
+                OneUiCapsuleButton("Cancel") { customModelTarget = null }
                 Spacer(Modifier.width(10.dp))
                 BrandGradientCapsuleButton(
                     text = "Apply",
                     enabled = customModel.isNotBlank(),
                     onClick = {
-                        onSetGeminiModel(customModel)
-                        showCustomModelModal = false
+                        if (target == "deep") onSetDeepGeminiModel(customModel) else onSetGeminiModel(customModel)
+                        customModelTarget = null
                     },
                 )
             }

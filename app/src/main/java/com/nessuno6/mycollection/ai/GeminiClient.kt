@@ -70,6 +70,46 @@ class GeminiClient(private val context: Context) {
 
     fun hasEnabledKeys(): Boolean = keyStore.loadKeys().any { it.enabled && it.apiKey.isNotBlank() }
 
+    /**
+     * Fetches the live list of generateContent-capable models directly from Google's Gemini API
+     * using the first enabled API key so newly released Google models appear automatically.
+     */
+    suspend fun fetchAvailableModels(): Result<List<String>> = withContext(Dispatchers.IO) {
+        val activeKey = keyStore.loadKeys().firstOrNull { it.enabled && it.apiKey.isNotBlank() }?.apiKey?.trim()
+            ?: return@withContext Result.failure(IllegalStateException("Add an API key first"))
+        runCatching {
+            val conn = (URL("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 12_000
+                readTimeout = 15_000
+                setRequestProperty("x-goog-api-key", activeKey)
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                throw IllegalStateException("HTTP $code")
+            }
+            val modelsArray = json.parseToJsonElement(body).jsonObject["models"]?.jsonArray
+                ?: return@runCatching emptyList()
+            modelsArray.mapNotNull { el ->
+                val obj = el.jsonObject
+                val methods = obj["supportedGenerationMethods"]?.jsonArray
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                    .orEmpty()
+                if ("generateContent" !in methods) return@mapNotNull null
+                val rawName = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                rawName.removePrefix("models/").takeIf {
+                    it.isNotBlank() &&
+                        (it.startsWith("gemini-") || it.startsWith("gemma-")) &&
+                        !it.contains("embedding") &&
+                        !it.contains("aqa") &&
+                        !it.contains("tts")
+                }
+            }.distinct().sortedDescending()
+        }
+    }
+
     suspend fun testApiKey(apiKey: String, model: String = prefs.geminiModel): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {

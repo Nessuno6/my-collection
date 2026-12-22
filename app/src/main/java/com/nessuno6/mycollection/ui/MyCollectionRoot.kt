@@ -154,6 +154,8 @@ fun MyCollectionRoot(
                     onTestGeminiKey = vm::testGeminiApiKey,
                     onDeleteGeminiKey = vm::deleteGeminiApiKey,
                     onSetGeminiModel = vm::setGeminiModel,
+                    onSetDeepGeminiModel = vm::setDeepGeminiModel,
+                    onRefreshModels = { vm.refreshAvailableModels(silent = false) },
                     onRequestSiPermission = onRequestSiPermission,
                     onOpenSystemIntelligence = vm::openSystemIntelligenceApp,
                     onSyncSiNow = { vm.syncScreenshotsFromSystemIntelligence(silent = false) },
