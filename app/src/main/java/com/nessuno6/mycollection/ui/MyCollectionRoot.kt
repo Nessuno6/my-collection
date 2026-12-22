@@ -120,6 +120,7 @@ fun MyCollectionRoot(
     var showCreateCollectionModal by rememberSaveable { mutableStateOf(false) }
     var assignCollectionTargetIds by remember { mutableStateOf<List<String>?>(null) }
     var contextMenuItem by remember { mutableStateOf<CollectionItem?>(null) }
+    var showModelPickerFromAsk by rememberSaveable { mutableStateOf(false) }
     var overflowExpanded by remember { mutableStateOf(false) }
     val androidContext = LocalContext.current
 
@@ -335,6 +336,7 @@ fun MyCollectionRoot(
                             onAssignSelectedToCollection = { ids -> assignCollectionTargetIds = ids },
                             onRequestSiPermission = onRequestSiPermission,
                             onLongPressItem = { item -> contextMenuItem = item },
+                            onOpenModelPicker = { showModelPickerFromAsk = true },
                         )
                     }
 
@@ -416,6 +418,19 @@ fun MyCollectionRoot(
             onSelectCollection = { colId -> vm.assignItemsToCollection(ids, colId) },
             onCreateNew = { showCreateCollectionModal = true },
             onDismiss = { assignCollectionTargetIds = null },
+        )
+    }
+
+    if (showModelPickerFromAsk) {
+        ModelSelectorSheet(
+            selectedModelId = state.geminiModel,
+            thinkingLevels = state.thinkingLevels,
+            availableModels = state.availableModels,
+            isLoadingModels = state.isLoadingModels,
+            onSelectModel = vm::setGeminiModel,
+            onSetThinkingLevel = vm::setThinkingLevel,
+            onRefreshModels = { vm.refreshAvailableModels(silent = false) },
+            onDismiss = { showModelPickerFromAsk = false },
         )
     }
 
@@ -614,6 +629,7 @@ private fun MainTabContentShell(
     onAssignSelectedToCollection: (List<String>) -> Unit,
     onRequestSiPermission: () -> Unit,
     onLongPressItem: (CollectionItem) -> Unit,
+    onOpenModelPicker: () -> Unit,
 ) {
     val c = OneUi.colors
     val hazeState = remember { HazeState() }
@@ -1227,6 +1243,39 @@ private fun MainTabContentShell(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (state.selectedTab == MainTab.ASK_AI) {
+                // One-tap Model & Thinking glass pill right above the Ask composer (ChatGPT / Claude pattern)
+                val modelLabel = com.nessuno6.mycollection.data.CollectionPreferences.MODEL_CATALOG
+                    .firstOrNull { it.id == state.geminiModel }?.displayName ?: state.geminiModel
+                val lvl = state.thinkingLevels[state.geminiModel]
+                val pillText = if (lvl != null && lvl != com.nessuno6.mycollection.data.ThinkingLevel.AUTO && !state.geminiModel.startsWith("gemma-")) {
+                    "$modelLabel · ${lvl.label}"
+                } else {
+                    modelLabel
+                }
+                Row(
+                    modifier = Modifier
+                        .height(34.dp)
+                        .oneUiGlass(hazeState, CircleShape)
+                        .recoilClickable(RecoilKind.Button, CircleShape, onClick = onOpenModelPicker)
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.oui_tw_ic_ai_assistant),
+                        contentDescription = null,
+                        tint = c.accent,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = pillText,
+                        style = OneUi.type.caption.copy(fontWeight = FontWeight.SemiBold),
+                        color = c.onSurface,
+                        maxLines = 1,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+
                 // Rule 11: Thumb-zone floating glass input pill at the bottom
                 Row(
                     modifier = Modifier

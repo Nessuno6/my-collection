@@ -77,7 +77,6 @@ import dev.chrisbanes.haze.hazeSource
 private enum class SettingsPage {
     MAIN,
     API_KEYS,
-    MODEL_PICKER,
 }
 
 @Composable
@@ -100,12 +99,12 @@ fun SettingsScreen(
 ) {
     var page by rememberSaveable { mutableStateOf(SettingsPage.MAIN) }
     var showAddKeyModal by rememberSaveable { mutableStateOf(false) }
-    var showCustomModelModal by rememberSaveable { mutableStateOf(false) }
+    var showModelSheet by rememberSaveable { mutableStateOf(false) }
 
     BackHandler(enabled = true) {
         when {
             showAddKeyModal -> showAddKeyModal = false
-            showCustomModelModal -> showCustomModelModal = false
+            showModelSheet -> showModelSheet = false
             page != SettingsPage.MAIN -> page = SettingsPage.MAIN
             else -> onBack()
         }
@@ -116,7 +115,7 @@ fun SettingsScreen(
             state = state,
             onBack = onBack,
             onOpenKeys = { page = SettingsPage.API_KEYS },
-            onOpenModels = { page = SettingsPage.MODEL_PICKER },
+            onOpenModels = { showModelSheet = true },
             onRequestSiPermission = onRequestSiPermission,
             onOpenSystemIntelligence = onOpenSystemIntelligence,
             onSetIncludeSiInAskAi = onSetIncludeSiInAskAi,
@@ -133,14 +132,18 @@ fun SettingsScreen(
             onTestKey = onTestGeminiKey,
             onDeleteKey = onDeleteGeminiKey,
         )
+    }
 
-        SettingsPage.MODEL_PICKER -> ModelPickerSubpage(
-            state = state,
-            onBack = { page = SettingsPage.MAIN },
+    if (showModelSheet) {
+        ModelSelectorSheet(
+            selectedModelId = state.geminiModel,
+            thinkingLevels = state.thinkingLevels,
+            availableModels = state.availableModels,
+            isLoadingModels = state.isLoadingModels,
             onSelectModel = onSetGeminiModel,
             onSetThinkingLevel = onSetThinkingLevel,
             onRefreshModels = onRefreshModels,
-            onCustomModelClick = { showCustomModelModal = true },
+            onDismiss = { showModelSheet = false },
         )
     }
 
@@ -182,38 +185,6 @@ fun SettingsScreen(
                     onClick = {
                         onAddGeminiKey(label, apiKey)
                         showAddKeyModal = false
-                    },
-                )
-            }
-        }
-    }
-
-    if (showCustomModelModal) {
-        val c = OneUi.colors
-        var customModel by rememberSaveable { mutableStateOf(state.geminiModel) }
-        OneUiModalPanel(
-            onDismiss = { showCustomModelModal = false },
-            title = "Custom model",
-        ) {
-            OutlinedTextField(
-                value = customModel,
-                onValueChange = { customModel = it },
-                label = { Text("Model ID") },
-                singleLine = true,
-                shape = OneUiShapes.TileSmall,
-                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = c.accent, unfocusedBorderColor = c.divider),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(16.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                OneUiCapsuleButton("Cancel") { showCustomModelModal = false }
-                Spacer(Modifier.width(10.dp))
-                BrandGradientCapsuleButton(
-                    text = "Apply",
-                    enabled = customModel.isNotBlank(),
-                    onClick = {
-                        onSetGeminiModel(customModel)
-                        showCustomModelModal = false
                     },
                 )
             }
