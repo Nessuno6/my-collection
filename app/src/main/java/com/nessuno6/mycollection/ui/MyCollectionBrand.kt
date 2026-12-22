@@ -285,7 +285,7 @@ fun OneUiModalPanel(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.oui_fab_sys_close),
+                            painter = painterResource(R.drawable.mc_ic_close),
                             contentDescription = "Close",
                             tint = c.onSurface,
                             modifier = Modifier.size(18.dp),

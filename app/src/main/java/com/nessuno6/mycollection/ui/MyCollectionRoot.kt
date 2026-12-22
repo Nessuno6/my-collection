@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -574,6 +575,7 @@ private fun MainTabContentShell(
             derivedStateOf { activeListState.firstVisibleItemIndex > 4 }
         }
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val bottomClear = when {
             state.selectedTab == MainTab.ASK_AI -> if (isLargeScreen) 92.dp else 156.dp
             !isLargeScreen -> OneUiDimens.BottomNavHeight + OneUiDimens.BottomNavOffset + 24.dp
@@ -604,7 +606,7 @@ private fun MainTabContentShell(
             contentPadding = PaddingValues(
                 start = OneUiDimens.PageMargin,
                 end = OneUiDimens.PageMargin,
-                top = if (useExpandedHero) 0.dp else 68.dp,
+                top = if (useExpandedHero) 0.dp else statusTop + 68.dp,
                 bottom = navBottom + bottomClear,
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -712,7 +714,7 @@ private fun MainTabContentShell(
                                 title = title,
                                 body = body,
                                 cta = cta,
-                                closeIcon = painterResource(R.drawable.oui_fab_sys_close),
+                                closeIcon = painterResource(R.drawable.mc_ic_close),
                                 onCta = {
                                     when {
                                         needsGeminiKey -> onOpenSettings()
