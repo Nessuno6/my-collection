@@ -66,14 +66,15 @@ class CollectionDatabase private constructor(context: Context) :
 
         db.execSQL(
             """
-            CREATE VIRTUAL TABLE items_fts USING fts5(
-                item_id UNINDEXED,
+            CREATE VIRTUAL TABLE items_fts USING fts4(
+                item_id,
                 title,
                 ai_summary,
                 body_text,
                 tags,
                 source_app_name,
-                source_url
+                source_url,
+                tokenize=unicode61
             )
             """.trimIndent(),
         )
@@ -211,7 +212,7 @@ class CollectionDatabase private constructor(context: Context) :
                     SELECT i.* FROM items i
                     INNER JOIN items_fts f ON i.id = f.item_id
                     WHERE items_fts MATCH ? AND i.is_trashed = 0 $privateClause
-                    ORDER BY bm25(items_fts), i.created_at_ms DESC
+                    ORDER BY i.is_favorite DESC, i.created_at_ms DESC
                     LIMIT ?
                     """.trimIndent(),
                     arrayOf(matchQuery, limit.toString()),
