@@ -40,13 +40,14 @@ class MainActivity : FragmentActivity() {
     private var hasAudioPermission by mutableStateOf(false)
 
     private val siPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        vm.refreshSystemIntelligenceStatus(autoSyncIfEnabled = granted)
-        if (granted) {
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        val siGranted = results[SystemIntelligenceClient.PERMISSION_ACCESS_INDEXED_FILES] == true
+        vm.refreshSystemIntelligenceStatus(autoSyncIfEnabled = siGranted)
+        if (siGranted) {
             vm.showToast("Connected to System Intelligence")
         } else {
-            vm.showToast("System Intelligence permission denied")
+            vm.showToast("Permission denied")
         }
     }
 
@@ -61,9 +62,13 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private val notifPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { /* optional */ }
+    private val startupPermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        if (results.values.any { it }) {
+            vm.refreshAll()
+        }
+    }
 
     private val pickImageLauncher = registerForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
@@ -100,10 +105,23 @@ class MainActivity : FragmentActivity() {
         refreshAudioPermissionState()
         handleIncomingIntent(intent)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        val mediaPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_IMAGES
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        val missingStartupPerms = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            if (ContextCompat.checkSelfPermission(this@MainActivity, mediaPerm) != PackageManager.PERMISSION_GRANTED) {
+                add(mediaPerm)
+            }
+        }
+        if (missingStartupPerms.isNotEmpty()) {
+            startupPermissionsLauncher.launch(missingStartupPerms.toTypedArray())
         }
 
         setContent {
@@ -128,6 +146,7 @@ class MainActivity : FragmentActivity() {
                             Lifecycle.Event.ON_STOP -> vm.setPrivateVaultUnlocked(false)
                             Lifecycle.Event.ON_RESUME -> {
                                 refreshAudioPermissionState()
+                                vm.refreshAll()
                                 vm.refreshSystemIntelligenceStatus(autoSyncIfEnabled = false)
                             }
                             else -> Unit
@@ -146,7 +165,17 @@ class MainActivity : FragmentActivity() {
                         audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     },
                     onRequestSiPermission = {
-                        siPermissionLauncher.launch(SystemIntelligenceClient.PERMISSION_ACCESS_INDEXED_FILES)
+                        val mediaPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            Manifest.permission.READ_MEDIA_IMAGES
+                        } else {
+                            Manifest.permission.READ_EXTERNAL_STORAGE
+                        }
+                        siPermissionLauncher.launch(
+                            arrayOf(
+                                SystemIntelligenceClient.PERMISSION_ACCESS_INDEXED_FILES,
+                                mediaPerm,
+                            ),
+                        )
                     },
                     onPickImage = {
                         pickImageLauncher.launch(

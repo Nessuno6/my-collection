@@ -249,12 +249,9 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                     refreshAll()
                     if (importedCount > 0) {
                         triggerCaptureRipple()
-                        if (!silent) showToast("Synced $importedCount screenshots from System Intelligence")
-                        if (prefs.autoAnalyzeOnCapture && gemini.hasEnabledKeys()) {
-                            newlyImported.take(5).forEach { analyzeItemWithGemini(it.id, quiet = true) }
-                        }
+                        if (!silent) showToast("Synced $importedCount screenshots")
                     } else if (!silent) {
-                        showToast("Up to date with System Intelligence")
+                        showToast("Up to date")
                     }
                 },
                 onFailure = { err ->
@@ -371,6 +368,7 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
         sourceAppName: String = "",
         sourceAppPackage: String = "",
         isPrivate: Boolean = false,
+        forceAnalyze: Boolean = false,
     ) {
         viewModelScope.launch {
             val copied = withContext(Dispatchers.IO) {
@@ -385,22 +383,23 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                 mime.startsWith("image/") -> ItemType.IMAGE
                 else -> ItemType.FILE
             }
+            val shouldAnalyze = (forceAnalyze || prefs.autoAnalyzeOnCapture) && gemini.hasEnabledKeys()
             val item = CollectionItem(
                 id = "item_${UUID.randomUUID().toString().take(12)}",
                 type = type,
                 title = displayName.substringBeforeLast('.').ifBlank {
                     when (type) {
-                        ItemType.SCREENSHOT -> "Screenshot capture"
-                        ItemType.IMAGE -> "Saved photo"
-                        ItemType.VOICE -> "Voice memo"
-                        else -> "Saved document"
+                        ItemType.SCREENSHOT -> "Screenshot"
+                        ItemType.IMAGE -> "Photo"
+                        ItemType.VOICE -> "Voice"
+                        else -> "File"
                     }
                 },
                 sourceAppName = sourceAppName.ifBlank {
                     when (type) {
-                        ItemType.SCREENSHOT -> "Screen Capture"
-                        ItemType.VOICE -> "Voice Recorder"
-                        else -> "Gallery & Files"
+                        ItemType.SCREENSHOT -> "Shortcut"
+                        ItemType.VOICE -> "Voice"
+                        else -> "Files"
                     }
                 },
                 sourceAppPackage = sourceAppPackage,
@@ -408,13 +407,13 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                 localMediaPath = copied?.first.orEmpty(),
                 mimeType = mime,
                 isPrivate = isPrivate,
-                aiStatus = if (prefs.autoAnalyzeOnCapture && gemini.hasEnabledKeys()) AiStatus.PENDING else AiStatus.LOCAL_ONLY,
+                aiStatus = if (shouldAnalyze) AiStatus.PENDING else AiStatus.LOCAL_ONLY,
             )
             withContext(Dispatchers.IO) { db.upsertItem(item) }
             refreshAll()
             triggerCaptureRipple()
-            showToast("Saved ${type.label.lowercase()}")
-            if (prefs.autoAnalyzeOnCapture && gemini.hasEnabledKeys()) {
+            showToast(if (shouldAnalyze) "Saved & analyzing…" else "Saved")
+            if (shouldAnalyze) {
                 analyzeItemWithGemini(item.id, quiet = true)
             }
         }

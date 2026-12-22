@@ -91,7 +91,7 @@ class CollectionPreferences(context: Context) {
         set(value) = prefs.edit().putString("gemini_model", value.trim().ifBlank { DEFAULT_GEMINI_MODEL }).apply()
 
     var autoAnalyzeOnCapture: Boolean
-        get() = prefs.getBoolean("auto_analyze_capture", true)
+        get() = prefs.getBoolean("auto_analyze_capture", false)
         set(value) = prefs.edit().putBoolean("auto_analyze_capture", value).apply()
 
     var includeSystemIntelligenceInAskAi: Boolean

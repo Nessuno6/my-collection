@@ -94,6 +94,15 @@
             </intent-filter>
         </service>
 
+        <!-- Background receiver for shortcut captures from Save to Collection aid app -->
+        <receiver
+            android:name=".capture.ShortcutCaptureReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.nessuno6.mycollection.ACTION_CAPTURE_AND_ANALYZE" />
+            </intent-filter>
+        </receiver>
+
         <!-- FileProvider for in-app APK auto-update installation & sharing saved items -->
         <provider
             android:name="androidx.core.content.FileProvider"
