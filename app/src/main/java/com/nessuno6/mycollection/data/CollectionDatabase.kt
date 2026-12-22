@@ -341,6 +341,19 @@ class CollectionDatabase private constructor(context: Context) :
     }
 
     @Synchronized
+    fun deleteAutoSyncedSiItems(): Int {
+        val ids = mutableListOf<String>()
+        readableDatabase.rawQuery(
+            "SELECT id FROM items WHERE si_item_id != ''",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) ids.add(c.getString(0))
+        }
+        if (ids.isNotEmpty()) deletePermanently(ids)
+        return ids.size
+    }
+
+    @Synchronized
     fun purgeExpiredTrash(retentionDays: Int = 30) {
         val cutoff = System.currentTimeMillis() - retentionDays * 24L * 60L * 60L * 1000L
         val expired = mutableListOf<String>()

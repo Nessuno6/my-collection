@@ -66,7 +66,6 @@ fun QuickCaptureModal(
     onRequestAudioPermission: () -> Unit,
     onPickImage: () -> Unit,
     onPickDocument: () -> Unit,
-    onSyncSystemIntelligence: () -> Unit,
     onSaveTextOrLink: (title: String, text: String, isPrivate: Boolean) -> Unit,
     onSaveVoice: (file: File, durationMs: Long, isPrivate: Boolean) -> Unit,
     onDismiss: () -> Unit,
@@ -137,22 +136,10 @@ fun QuickCaptureModal(
                     }
                     Spacer(Modifier.height(2.dp))
                     OneUiCardGroup {
-                        OneUiListRow(
-                            title = "Sync screenshots",
-                            leadingIcon = painterResource(R.drawable.oui_ic_category_utilities),
-                            leadingCircleColor = OneUi.colors.accent,
-                            showDivider = true,
-                            onClick = {
-                                onDismiss()
-                                onSyncSystemIntelligence()
-                            },
-                        )
                         OneUiSwitchRow(
                             title = "Save to Private",
                             checked = saveAsPrivate,
                             onCheckedChange = { saveAsPrivate = it },
-                            leadingIcon = painterResource(R.drawable.mc_ic_lock),
-                            leadingCircleColor = MyCollectionBrand.Purple,
                             showDivider = false,
                         )
                     }

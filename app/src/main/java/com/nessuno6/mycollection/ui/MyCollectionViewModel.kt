@@ -75,8 +75,8 @@ data class MyCollectionUiState(
     // System Intelligence
     val siStatus: SiConnectionStatus = SiConnectionStatus.NOT_INSTALLED,
     val siStats: SiStats? = null,
-    val isSyncingSi: Boolean = false,
-    val lastSiSyncMs: Long = 0L,
+    val siLocalLlmReady: Boolean = false,
+    val siLocalLlmName: String = "",
     // Gemini API Keys & Settings
     val geminiKeys: List<GeminiApiKeyEntry> = emptyList(),
     val geminiModel: String = CollectionPreferences.DEFAULT_GEMINI_MODEL,
@@ -113,8 +113,11 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
     private var toastJob: Job? = null
 
     init {
-        refreshAll()
-        refreshSystemIntelligenceStatus(autoSyncIfEnabled = true)
+        viewModelScope.launch(Dispatchers.IO) {
+            db.deleteAutoSyncedSiItems()
+            refreshAll()
+        }
+        refreshSystemIntelligenceStatus()
         checkForUpdatesIfStale()
     }
 
@@ -136,10 +139,8 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                     deepGeminiModel = prefs.deepGeminiModel,
                     autoAnalyzeOnCapture = prefs.autoAnalyzeOnCapture,
                     includeSiInAskAi = prefs.includeSystemIntelligenceInAskAi,
-                    autoSyncSiScreenshots = prefs.autoSyncSiScreenshots,
                     screenPrivacyInPrivateVault = prefs.screenPrivacyInPrivateVault,
                     lastUpdateCheckMs = prefs.lastUpdateCheckMs,
-                    lastSiSyncMs = prefs.lastSiSyncMs,
                 )
             }
         }
@@ -216,12 +217,18 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
     fun refreshSystemIntelligenceStatus(autoSyncIfEnabled: Boolean = false) {
         viewModelScope.launch {
             val (status, stats) = siClient.probeStatusAndStats()
-            _state.update { it.copy(siStatus = status, siStats = stats) }
-            if (status == SiConnectionStatus.CONNECTED && autoSyncIfEnabled && prefs.autoSyncSiScreenshots) {
-                val sixHours = 6L * 60L * 60L * 1000L
-                if (System.currentTimeMillis() - prefs.lastSiSyncMs > sixHours) {
-                    syncScreenshotsFromSystemIntelligence(silent = true)
-                }
+            val (llmReady, llmName) = if (status == SiConnectionStatus.CONNECTED) {
+                siClient.probeLocalLlmStatus()
+            } else {
+                false to ""
+            }
+            _state.update {
+                it.copy(
+                    siStatus = status,
+                    siStats = stats,
+                    siLocalLlmReady = llmReady,
+                    siLocalLlmName = llmName,
+                )
             }
         }
     }
@@ -229,43 +236,6 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
     fun openSystemIntelligenceApp() {
         if (!siClient.openSystemIntelligenceApp()) {
             showToast("System Intelligence is not installed on this device.")
-        }
-    }
-
-    fun syncScreenshotsFromSystemIntelligence(silent: Boolean = false) {
-        viewModelScope.launch {
-            _state.update { it.copy(isSyncingSi = true) }
-            val result = siClient.fetchRecentScreenshots(limit = 40)
-            result.fold(
-                onSuccess = { siItems ->
-                    var importedCount = 0
-                    val newlyImported = mutableListOf<CollectionItem>()
-                    withContext(Dispatchers.IO) {
-                        for (si in siItems) {
-                            if (db.findBySiItemId(si.id) != null) continue
-                            val item = mapSiItemToCollectionItem(si)
-                            db.upsertItem(item)
-                            newlyImported.add(item)
-                            importedCount++
-                        }
-                        prefs.lastSiSyncMs = System.currentTimeMillis()
-                    }
-                    refreshAll()
-                    if (importedCount > 0) {
-                        triggerCaptureRipple()
-                        if (!silent) showToast("Synced $importedCount screenshots")
-                    } else if (!silent) {
-                        showToast("Up to date")
-                    }
-                },
-                onFailure = { err ->
-                    if (!silent) {
-                        showToast(err.message ?: "Unable to sync from System Intelligence")
-                    }
-                    refreshSystemIntelligenceStatus(autoSyncIfEnabled = false)
-                },
-            )
-            _state.update { it.copy(isSyncingSi = false) }
         }
     }
 

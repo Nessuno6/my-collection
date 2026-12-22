@@ -1,6 +1,7 @@
 package com.nessuno6.mycollection.ui
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -126,6 +127,23 @@ fun MyCollectionRoot(
     }
     val collectionsById = remember(state.collections) { state.collections.associateBy { it.id } }
 
+    val selectedDetailItem = state.selectedItemId?.let { allKnownItems[it] }
+
+    // System back gesture / button navigation across all subpages, detail view, selection mode, and tabs
+    BackHandler(
+        enabled = state.selectedItemId != null ||
+            state.subPage != SubPage.NONE ||
+            state.selectionMode ||
+            state.selectedTab != MainTab.ALL,
+    ) {
+        when {
+            state.selectedItemId != null -> vm.selectItem(null)
+            state.subPage != SubPage.NONE -> vm.closeSubPage()
+            state.selectionMode -> vm.toggleSelectionMode(false)
+            state.selectedTab != MainTab.ALL -> vm.selectTab(MainTab.ALL)
+        }
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -141,8 +159,6 @@ fun MyCollectionRoot(
             else -> 2
         }
 
-        val selectedDetailItem = state.selectedItemId?.let { allKnownItems[it] }
-
         // Full-screen subpages (Settings, Private Vault, Recycle Bin, Collection Detail, or compact Item Detail)
         when {
             state.subPage == SubPage.SETTINGS -> {
@@ -154,14 +170,10 @@ fun MyCollectionRoot(
                     onTestGeminiKey = vm::testGeminiApiKey,
                     onDeleteGeminiKey = vm::deleteGeminiApiKey,
                     onSetGeminiModel = vm::setGeminiModel,
-                    onSetDeepGeminiModel = vm::setDeepGeminiModel,
                     onRefreshModels = { vm.refreshAvailableModels(silent = false) },
                     onRequestSiPermission = onRequestSiPermission,
                     onOpenSystemIntelligence = vm::openSystemIntelligenceApp,
-                    onSyncSiNow = { vm.syncScreenshotsFromSystemIntelligence(silent = false) },
-                    onSetAutoAnalyze = vm::setAutoAnalyzeOnCapture,
                     onSetIncludeSiInAskAi = vm::setIncludeSiInAskAi,
-                    onSetAutoSyncSiScreenshots = vm::setAutoSyncSiScreenshots,
                     onSetScreenPrivacyInPrivateVault = vm::setScreenPrivacyInPrivateVault,
                     onCheckUpdates = { vm.checkForUpdates(manual = true) },
                     onDownloadUpdate = vm::downloadAndInstallUpdate,
@@ -372,7 +384,6 @@ fun MyCollectionRoot(
             onRequestAudioPermission = onRequestAudioPermission,
             onPickImage = onPickImage,
             onPickDocument = onPickDocument,
-            onSyncSystemIntelligence = { vm.syncScreenshotsFromSystemIntelligence(silent = false) },
             onSaveTextOrLink = { title, text, isPriv ->
                 vm.saveSharedTextOrLink(rawText = text, subject = title, isPrivate = isPriv)
             },
@@ -749,34 +760,6 @@ private fun MainTabContentShell(
                                         )
                                     }
                                 }
-                                if (state.siStatus == SiConnectionStatus.CONNECTED) {
-                                    Box(
-                                        modifier = Modifier
-                                            .height(36.dp)
-                                            .clip(CircleShape)
-                                            .background(c.surface)
-                                            .recoilClickable(RecoilKind.Button, CircleShape) {
-                                                vm.syncScreenshotsFromSystemIntelligence(silent = false)
-                                            }
-                                            .padding(horizontal = 14.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            if (state.isSyncingSi) {
-                                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                                            } else {
-                                                Icon(
-                                                    painter = painterResource(R.drawable.mc_ic_sync),
-                                                    contentDescription = "Sync",
-                                                    tint = c.accent,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                            }
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Sync", style = OneUi.type.chip, color = c.accent)
-                                        }
-                                    }
-                                }
                             }
 
                             if (sourceApps.size >= 2) {
@@ -824,13 +807,6 @@ private fun MainTabContentShell(
                             EmptyCollectionState(
                                 onCapture = { onOpenCapture(CaptureModalMode.HUB) },
                                 onVoice = { onOpenCapture(CaptureModalMode.VOICE_RECORD) },
-                                onSyncSi = {
-                                    if (state.siStatus == SiConnectionStatus.CONNECTED) {
-                                        vm.syncScreenshotsFromSystemIntelligence(silent = false)
-                                    } else {
-                                        onRequestSiPermission()
-                                    }
-                                },
                             )
                         }
                     } else {
@@ -1574,7 +1550,6 @@ private fun SystemIntelligenceHitCard(si: SiIndexedItem, onImport: () -> Unit) {
 private fun EmptyCollectionState(
     onCapture: () -> Unit,
     onVoice: () -> Unit,
-    onSyncSi: () -> Unit,
 ) {
     val c = OneUi.colors
     Column(
@@ -1606,7 +1581,5 @@ private fun EmptyCollectionState(
             BrandGradientCapsuleButton("Add", icon = painterResource(R.drawable.mc_ic_add), onClick = onCapture)
             OneUiCapsuleButton("Voice", onClick = onVoice)
         }
-        Spacer(Modifier.height(8.dp))
-        OneUiTextButton("Sync", onClick = onSyncSi)
     }
 }

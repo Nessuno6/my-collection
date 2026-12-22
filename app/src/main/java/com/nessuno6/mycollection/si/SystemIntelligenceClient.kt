@@ -174,10 +174,27 @@ class SystemIntelligenceClient(private val context: Context) {
         return if (idx >= 0 && !isNull(idx)) getDouble(idx) else fallback
     }
 
+    suspend fun probeLocalLlmStatus(): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        if (!isInstalled() || !hasRuntimePermission()) return@withContext false to ""
+        runCatching {
+            val bundle = context.contentResolver.call(
+                Uri.parse("content://$AUTHORITY"),
+                METHOD_LOCAL_LLM_STATUS,
+                null,
+                null,
+            )
+            val ready = bundle?.getBoolean("ready", false) == true
+            val modelName = bundle?.getString("model_name").orEmpty()
+            ready to modelName
+        }.getOrDefault(false to "")
+    }
+
     companion object {
         const val PACKAGE_NAME = "com.nessuno6.systemintelligence"
         const val AUTHORITY = "com.nessuno6.systemintelligence.provider"
         const val PERMISSION_ACCESS_INDEXED_FILES =
             "com.nessuno6.systemintelligence.permission.ACCESS_INDEXED_FILES"
+        const val METHOD_LOCAL_LLM_STATUS = "local_llm_status"
+        const val METHOD_RUN_LOCAL_LLM = "run_local_llm"
     }
 }
