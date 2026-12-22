@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">My Collection</string>
+    <string name="share_save_label">Save to My Collection</string>
+    <string name="tile_capture_label">My Collection</string>
+    <string name="shortcut_voice_short">Voice note</string>
+    <string name="shortcut_voice_long">Record voice memo</string>
+    <string name="shortcut_note_short">Quick note</string>
+    <string name="shortcut_note_long">Save note or link</string>
+    <string name="shortcut_private_short">Private</string>
+    <string name="shortcut_private_long">Open Private Collection</string>
+</resources>

@@ -1,0 +1,1034 @@
+package com.nessuno6.mycollection.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.media.MediaPlayer
+import android.net.Uri
+import android.provider.CalendarContract
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.nessuno6.mycollection.R
+import com.nessuno6.mycollection.data.CollectionItem
+import com.nessuno6.mycollection.data.ContextualAction
+import com.nessuno6.mycollection.data.ContextualActionType
+import com.nessuno6.mycollection.data.ItemType
+import com.nessuno6.mycollection.data.SmartCollection
+import com.nessuno6.mycollection.oneui.OneUi
+import com.nessuno6.mycollection.oneui.OneUiCapsuleButton
+import com.nessuno6.mycollection.oneui.OneUiCardGroup
+import com.nessuno6.mycollection.oneui.OneUiDimens
+import com.nessuno6.mycollection.oneui.OneUiListRow
+import com.nessuno6.mycollection.oneui.OneUiSectionLabel
+import com.nessuno6.mycollection.oneui.OneUiShapes
+import com.nessuno6.mycollection.oneui.OneUiTextButton
+import com.nessuno6.mycollection.oneui.RecoilKind
+import com.nessuno6.mycollection.oneui.recoilClickable
+import java.io.File
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ItemDetailPane(
+    item: CollectionItem,
+    collectionName: String?,
+    isAnalyzing: Boolean,
+    showBackButton: Boolean,
+    onBack: () -> Unit,
+    onAnalyzeWithGemini: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onMoveToCollection: () -> Unit,
+    onTogglePrivate: () -> Unit,
+    onMoveToTrash: () -> Unit,
+    onSaveEdits: (title: String, summary: String, bodyText: String, tagsCsv: String) -> Unit,
+    onShowMessage: (String) -> Unit,
+) {
+    val c = OneUi.colors
+    val context = LocalContext.current
+    var isEditing by rememberSaveable(item.id) { mutableStateOf(false) }
+    var editTitle by rememberSaveable(item.id, item.title) { mutableStateOf(item.title) }
+    var editSummary by rememberSaveable(item.id, item.aiSummary) { mutableStateOf(item.aiSummary) }
+    var editBody by rememberSaveable(item.id, item.bodyText) { mutableStateOf(item.bodyText) }
+    var editTags by rememberSaveable(item.id, item.tags) { mutableStateOf(item.tags.joinToString(", ")) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(c.background),
+    ) {
+        if (showBackButton) {
+            OneUiSubpageHeader(
+                title = item.type.label,
+                subtitle = item.sourceAppName.ifBlank { formatRelativeTime(item.createdAtMs) },
+                onBack = onBack,
+                trailing = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .recoilClickable(RecoilKind.Button, CircleShape, onClick = onToggleFavorite),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(if (item.isFavorite) R.drawable.mc_ic_star_filled else R.drawable.mc_ic_star),
+                                contentDescription = "Favorite",
+                                tint = if (item.isFavorite) MyCollectionBrand.Orange else c.onSurface,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .recoilClickable(RecoilKind.Button, CircleShape) { isEditing = !isEditing },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.oui_tw_ic_ab_edit_mtrl),
+                                contentDescription = "Edit",
+                                tint = if (isEditing) c.accent else c.onSurface,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .recoilClickable(RecoilKind.Button, CircleShape) {
+                                    shareItem(context, item)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.mc_ic_share),
+                                contentDescription = "Share",
+                                tint = c.onSurface,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                },
+            )
+        } else {
+            Spacer(Modifier.height(12.dp))
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = OneUiDimens.PageMargin)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Media Preview (Screenshot / Image)
+            val imageModel: Any? = when {
+                item.localMediaPath.isNotBlank() && File(item.localMediaPath).exists() -> File(item.localMediaPath)
+                item.mediaUri.isNotBlank() -> Uri.parse(item.mediaUri)
+                else -> null
+            }
+            if ((item.type == ItemType.SCREENSHOT || item.type == ItemType.IMAGE) && imageModel != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(OneUiShapes.Card)
+                        .background(c.surface),
+                ) {
+                    AsyncImage(
+                        model = imageModel,
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(340.dp),
+                    )
+                }
+            }
+
+            // Voice Memo Player
+            if (item.type == ItemType.VOICE) {
+                VoicePlayerCard(item = item)
+            }
+
+            // Main Title & Metadata Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(OneUiShapes.Card)
+                    .background(c.surface)
+                    .padding(18.dp),
+            ) {
+                if (isEditing) {
+                    OutlinedTextField(
+                        value = editTitle,
+                        onValueChange = { editTitle = it },
+                        label = { Text("Title") },
+                        shape = OneUiShapes.TileSmall,
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = c.accent, unfocusedBorderColor = c.divider),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = editSummary,
+                        onValueChange = { editSummary = it },
+                        label = { Text("AI Summary") },
+                        minLines = 2,
+                        shape = OneUiShapes.TileSmall,
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = c.accent, unfocusedBorderColor = c.divider),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = editBody,
+                        onValueChange = { editBody = it },
+                        label = { Text("Extracted text / notes") },
+                        minLines = 3,
+                        shape = OneUiShapes.TileSmall,
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = c.accent, unfocusedBorderColor = c.divider),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = editTags,
+                        onValueChange = { editTags = it },
+                        label = { Text("Tags (comma-separated)") },
+                        singleLine = true,
+                        shape = OneUiShapes.TileSmall,
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = c.accent, unfocusedBorderColor = c.divider),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        OneUiCapsuleButton("Cancel") { isEditing = false }
+                        Spacer(Modifier.width(10.dp))
+                        BrandGradientCapsuleButton(
+                            text = "Save",
+                            onClick = {
+                                onSaveEdits(editTitle, editSummary, editBody, editTags)
+                                isEditing = false
+                            },
+                        )
+                    }
+                } else {
+                    Text(item.title, style = OneUi.type.sectionHeader, color = c.onSurface)
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (item.sourceAppName.isNotBlank()) {
+                            MetaBadge(item.sourceAppName, c.accent)
+                        }
+                        if (!collectionName.isNullOrBlank()) {
+                            MetaBadge(collectionName, MyCollectionBrand.Purple)
+                        }
+                        if (item.isPrivate) {
+                            MetaBadge("Private", MyCollectionBrand.Pink)
+                        }
+                        Text(formatRelativeTime(item.createdAtMs), style = OneUi.type.caption, color = c.onSurfaceVariant)
+                    }
+                    if (item.sourceUrl.isNotBlank()) {
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(OneUiShapes.TileSmall)
+                                .background(c.background)
+                                .recoilClickable(RecoilKind.Button, OneUiShapes.TileSmall) {
+                                    executeContextualAction(
+                                        context,
+                                        ContextualAction(ContextualActionType.OPEN_URL, "Open", item.sourceUrl),
+                                        onShowMessage,
+                                    )
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.mc_ic_link),
+                                contentDescription = null,
+                                tint = c.accent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = item.sourceUrl,
+                                style = OneUi.type.listSecondary,
+                                color = c.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Galaxy AI / Gemini Insights Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(OneUiShapes.Card)
+                    .background(c.surface)
+                    .border(
+                        width = 1.dp,
+                        brush = MyCollectionBrand.GradientBrush,
+                        shape = OneUiShapes.Card,
+                    )
+                    .padding(18.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.oui_tw_ic_ai_assistant),
+                        contentDescription = null,
+                        tint = MyCollectionBrand.Pink,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Gemini AI Insights",
+                        style = OneUi.type.body.copy(fontWeight = FontWeight.Bold),
+                        color = c.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (isAnalyzing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MyCollectionBrand.Pink,
+                        )
+                    } else {
+                        OneUiTextButton(
+                            text = if (item.aiSummary.isBlank()) "Analyze" else "Re-analyze",
+                            onClick = onAnalyzeWithGemini,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = item.aiSummary.ifBlank {
+                        "Tap Analyze to extract text, auto-tag, summarize, and detect smart actions with Gemini."
+                    },
+                    style = OneUi.type.body,
+                    color = if (item.aiSummary.isBlank()) c.onSurfaceVariant else c.onSurface,
+                )
+
+                if (item.tags.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        item.tags.forEach { tag ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(c.surfaceContainer)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text("#$tag", style = OneUi.type.caption, color = c.onSurface)
+                            }
+                        }
+                    }
+                }
+
+                // Contextual Actions extracted by Gemini or heuristics
+                if (item.contextualActions.isNotEmpty()) {
+                    Spacer(Modifier.height(14.dp))
+                    Text("Suggested actions", style = OneUi.type.sectionLabel, color = c.onSurfaceVariant)
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        item.contextualActions.forEach { action ->
+                            val iconRes = when (action.type) {
+                                ContextualActionType.CALENDAR_EVENT -> R.drawable.mc_ic_calendar
+                                ContextualActionType.OPEN_URL -> R.drawable.mc_ic_link
+                                ContextualActionType.COPY_CODE -> R.drawable.mc_ic_copy
+                                else -> R.drawable.oui_tw_ic_ai_assistant
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(c.background)
+                                    .recoilClickable(RecoilKind.Button, CircleShape) {
+                                        executeContextualAction(context, action, onShowMessage)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    painter = painterResource(iconRes),
+                                    contentDescription = null,
+                                    tint = c.accent,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(action.label, style = OneUi.type.chip, color = c.onSurface)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Extracted Text / Transcript / Body
+            if (item.bodyText.isNotBlank() && !isEditing) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(OneUiShapes.Card)
+                        .background(c.surface)
+                        .padding(18.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = when (item.type) {
+                                ItemType.VOICE -> "Transcript"
+                                ItemType.SCREENSHOT, ItemType.IMAGE -> "Extracted Text (OCR)"
+                                else -> "Content"
+                            },
+                            style = OneUi.type.sectionLabel,
+                            color = c.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OneUiTextButton("Copy") {
+                            copyToClipboard(context, item.bodyText)
+                            onShowMessage("Copied text")
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(item.bodyText, style = OneUi.type.body, color = c.onSurface)
+                }
+            }
+
+            // Item management card
+            OneUiCardGroup {
+                OneUiListRow(
+                    title = "Collection",
+                    value = collectionName ?: "Uncategorized",
+                    leadingIcon = painterResource(R.drawable.mc_ic_collections),
+                    leadingCircleColor = MyCollectionBrand.Purple,
+                    showDivider = true,
+                    onClick = onMoveToCollection,
+                )
+                OneUiListRow(
+                    title = if (item.isPrivate) "Remove from Private Collection" else "Move to Private Collection",
+                    summary = if (item.isPrivate) "Make visible in your main Collection feed" else "Hide behind biometric lock",
+                    leadingIcon = painterResource(R.drawable.mc_ic_lock),
+                    leadingCircleColor = MyCollectionBrand.Pink,
+                    showDivider = true,
+                    onClick = onTogglePrivate,
+                )
+                OneUiListRow(
+                    title = "Move to Recycle bin",
+                    summary = "Kept for 30 days before permanent deletion",
+                    leadingIcon = painterResource(R.drawable.mc_ic_trash),
+                    leadingCircleColor = c.negative,
+                    showDivider = false,
+                    onClick = onMoveToTrash,
+                )
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun VoicePlayerCard(item: CollectionItem) {
+    val c = OneUi.colors
+    var isPlaying by remember(item.id) { mutableStateOf(false) }
+    val player = remember(item.id) { MediaPlayer() }
+
+    DisposableEffect(item.id) {
+        onDispose {
+            runCatching {
+                if (player.isPlaying) player.stop()
+                player.release()
+            }
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(OneUiShapes.Card)
+            .background(c.surface)
+            .padding(18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(52.dp)
+                .clip(CircleShape)
+                .background(MyCollectionBrand.GradientBrush)
+                .recoilClickable(RecoilKind.Button, CircleShape) {
+                    if (isPlaying) {
+                        runCatching { player.pause() }
+                        isPlaying = false
+                    } else {
+                        runCatching {
+                            player.reset()
+                            if (item.localMediaPath.isNotBlank() && File(item.localMediaPath).exists()) {
+                                player.setDataSource(item.localMediaPath)
+                            }
+                            player.setOnCompletionListener { isPlaying = false }
+                            player.prepare()
+                            player.start()
+                            isPlaying = true
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(if (isPlaying) R.drawable.mc_ic_stop else R.drawable.mc_ic_play),
+                contentDescription = if (isPlaying) "Stop" else "Play",
+                tint = Color(0xFFFCFCFF),
+                modifier = Modifier.size(24.dp),
+            )
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = if (isPlaying) "Playing voice memo…" else "Voice recording",
+                style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold),
+                color = c.onSurface,
+            )
+            Text(
+                text = if (item.audioDurationMs > 0L) formatDuration(item.audioDurationMs) else "Tap to play audio",
+                style = OneUi.type.listSecondary,
+                color = c.onSurfaceVariant,
+            )
+        }
+        Icon(
+            painter = painterResource(R.drawable.oui_ic_audio_media_note_solid),
+            contentDescription = null,
+            tint = MyCollectionBrand.Pink,
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
+
+@Composable
+private fun MetaBadge(text: String, color: Color) {
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(color.copy(alpha = 0.14f))
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+    ) {
+        Text(text, style = OneUi.type.caption.copy(fontWeight = FontWeight.Medium), color = color, maxLines = 1)
+    }
+}
+
+@Composable
+fun CollectionDetailScreen(
+    collection: SmartCollection,
+    items: List<CollectionItem>,
+    isSummarizing: Boolean,
+    onBack: () -> Unit,
+    onSummarize: () -> Unit,
+    onDeleteCollection: () -> Unit,
+    onOpenItem: (String) -> Unit,
+) {
+    val c = OneUi.colors
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(c.background),
+    ) {
+        OneUiSubpageHeader(
+            title = collection.name,
+            subtitle = "${items.size} items",
+            onBack = onBack,
+            trailing = {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .recoilClickable(RecoilKind.Button, CircleShape, onClick = onDeleteCollection),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.mc_ic_trash),
+                        contentDescription = "Delete collection",
+                        tint = c.onSurface,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            },
+        )
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = OneUiDimens.PageMargin, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(OneUiShapes.Card)
+                        .background(c.surface)
+                        .border(1.dp, MyCollectionBrand.GradientBrush, OneUiShapes.Card)
+                        .padding(18.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Icon(
+                            painter = painterResource(R.drawable.oui_ic_summarize_notification),
+                            contentDescription = null,
+                            tint = MyCollectionBrand.Purple,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "AI Collection Summary",
+                            style = OneUi.type.body.copy(fontWeight = FontWeight.Bold),
+                            color = c.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (isSummarizing) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        } else {
+                            OneUiTextButton("Summarize", onClick = onSummarize)
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = collection.aiSummary.ifBlank {
+                            "Tap Summarize to let Gemini synthesize key themes and takeaways across all items in ${collection.name}."
+                        },
+                        style = OneUi.type.body,
+                        color = if (collection.aiSummary.isBlank()) c.onSurfaceVariant else c.onSurface,
+                    )
+                }
+            }
+            if (items.isEmpty()) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 48.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("No items in this collection yet.", style = OneUi.type.body, color = c.onSurfaceVariant)
+                    }
+                }
+            } else {
+                items(items, key = { it.id }) { item ->
+                    CompactItemRowCard(item = item, onClick = { onOpenItem(item.id) })
+                }
+            }
+            item { Spacer(Modifier.navigationBarsPadding().height(24.dp)) }
+        }
+    }
+}
+
+@Composable
+fun PrivateCollectionScreen(
+    unlocked: Boolean,
+    privateItems: List<CollectionItem>,
+    onRequestUnlock: () -> Unit,
+    onBack: () -> Unit,
+    onQuickAddPrivate: () -> Unit,
+    onOpenItem: (String) -> Unit,
+) {
+    val c = OneUi.colors
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(c.background),
+    ) {
+        OneUiSubpageHeader(
+            title = "Private Collection",
+            subtitle = if (unlocked) "${privateItems.size} hidden items" else "Biometric lock active",
+            onBack = onBack,
+            trailing = if (unlocked) {
+                {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .recoilClickable(RecoilKind.Button, CircleShape, onClick = onQuickAddPrivate),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.mc_ic_add),
+                            contentDescription = "Add private item",
+                            tint = c.onSurface,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+            } else {
+                null
+            },
+        )
+
+        if (!unlocked) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(CircleShape)
+                            .background(MyCollectionBrand.GradientBrush),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.mc_ic_lock),
+                            contentDescription = null,
+                            tint = Color(0xFFFCFCFF),
+                            modifier = Modifier.size(32.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(18.dp))
+                    Text("Private Collection Locked", style = OneUi.type.toolbarTitle, color = c.onSurface)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Sensitive screenshots, notes, and voice memos stored here are hidden from search and protected by biometrics.",
+                        style = OneUi.type.body,
+                        color = c.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(22.dp))
+                    BrandGradientCapsuleButton("Unlock with Biometrics", onClick = onRequestUnlock)
+                }
+            }
+        } else if (privateItems.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        painter = painterResource(R.drawable.oui_ic_category_security_privacy),
+                        contentDescription = null,
+                        tint = c.onSurfaceTertiary,
+                        modifier = Modifier.size(64.dp),
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Text("No private items yet", style = OneUi.type.sectionHeader, color = c.onSurface)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Move any item from your Collection here or tap + to capture directly into Private Collection.",
+                        style = OneUi.type.body,
+                        color = c.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(18.dp))
+                    OneUiCapsuleButton("Add private item", onClick = onQuickAddPrivate)
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = OneUiDimens.PageMargin, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(privateItems, key = { it.id }) { item ->
+                    CompactItemRowCard(item = item, onClick = { onOpenItem(item.id) })
+                }
+                item { Spacer(Modifier.navigationBarsPadding().height(24.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+fun RecycleBinScreen(
+    trashedItems: List<CollectionItem>,
+    onBack: () -> Unit,
+    onRestore: (String) -> Unit,
+    onDeletePermanently: (String) -> Unit,
+    onEmptyBin: () -> Unit,
+) {
+    val c = OneUi.colors
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(c.background),
+    ) {
+        OneUiSubpageHeader(
+            title = "Recycle bin",
+            subtitle = "Items are deleted permanently after 30 days",
+            onBack = onBack,
+            trailing = if (trashedItems.isNotEmpty()) {
+                { OneUiTextButton("Empty", onClick = onEmptyBin) }
+            } else {
+                null
+            },
+        )
+        if (trashedItems.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        painter = painterResource(R.drawable.mc_ic_trash),
+                        contentDescription = null,
+                        tint = c.onSurfaceTertiary,
+                        modifier = Modifier.size(60.dp),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text("Recycle bin is empty", style = OneUi.type.sectionHeader, color = c.onSurface)
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = OneUiDimens.PageMargin, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(trashedItems, key = { it.id }) { item ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(OneUiShapes.Card)
+                            .background(c.surface)
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(item.title, style = OneUi.type.listPrimary, color = c.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "Deleted ${formatRelativeTime(item.trashedAtMs)}",
+                                style = OneUi.type.listSecondary,
+                                color = c.onSurfaceVariant,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .recoilClickable(RecoilKind.Button, CircleShape) { onRestore(item.id) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.mc_ic_restore),
+                                contentDescription = "Restore",
+                                tint = c.accent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .recoilClickable(RecoilKind.Button, CircleShape) { onDeletePermanently(item.id) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.mc_ic_trash),
+                                contentDescription = "Delete permanently",
+                                tint = c.negative,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+                item { Spacer(Modifier.navigationBarsPadding().height(24.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+fun CompactItemRowCard(item: CollectionItem, onClick: () -> Unit) {
+    val c = OneUi.colors
+    val imageModel: Any? = when {
+        item.localMediaPath.isNotBlank() && File(item.localMediaPath).exists() &&
+            (item.type == ItemType.SCREENSHOT || item.type == ItemType.IMAGE) -> File(item.localMediaPath)
+        item.mediaUri.isNotBlank() &&
+            (item.type == ItemType.SCREENSHOT || item.type == ItemType.IMAGE) -> Uri.parse(item.mediaUri)
+        else -> null
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(OneUiShapes.Card)
+            .background(c.surface)
+            .recoilClickable(RecoilKind.Card, OneUiShapes.Card, onClick = onClick)
+            .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (imageModel != null) {
+            AsyncImage(
+                model = imageModel,
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(OneUiShapes.Thumb),
+            )
+        } else {
+            val iconRes = when (item.type) {
+                ItemType.VOICE -> R.drawable.oui_ic_foldable_voice
+                ItemType.LINK -> R.drawable.mc_ic_link
+                ItemType.FILE -> R.drawable.mc_ic_file
+                else -> R.drawable.oui_tw_ic_ab_edit_mtrl
+            }
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(OneUiShapes.Thumb)
+                    .background(c.background),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = null,
+                    tint = MyCollectionBrand.Purple,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = item.title,
+                style = OneUi.type.listPrimary.copy(fontWeight = FontWeight.Medium),
+                color = c.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val snippet = item.aiSummary.ifBlank { item.bodyText.ifBlank { item.sourceUrl } }
+            if (snippet.isNotBlank()) {
+                Text(
+                    text = snippet,
+                    style = OneUi.type.listSecondary,
+                    color = c.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = listOfNotNull(
+                    item.sourceAppName.takeIf { it.isNotBlank() },
+                    formatRelativeTime(item.createdAtMs),
+                ).joinToString(" • "),
+                style = OneUi.type.caption,
+                color = c.onSurfaceTertiary,
+            )
+        }
+    }
+}
+
+private fun executeContextualAction(
+    context: Context,
+    action: ContextualAction,
+    onShowMessage: (String) -> Unit,
+) {
+    when (action.type) {
+        ContextualActionType.OPEN_URL -> {
+            val url = if (action.value.startsWith("http")) action.value else "https://${action.value}"
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.onFailure { onShowMessage("Unable to open link") }
+        }
+        ContextualActionType.CALENDAR_EVENT -> {
+            runCatching {
+                val intent = Intent(Intent.ACTION_INSERT).apply {
+                    data = CalendarContract.Events.CONTENT_URI
+                    putExtra(CalendarContract.Events.TITLE, action.value)
+                    if (action.extra.isNotBlank()) {
+                        putExtra(CalendarContract.Events.DESCRIPTION, action.extra)
+                    }
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            }.onFailure { onShowMessage("No calendar app found") }
+        }
+        ContextualActionType.OPEN_MAPS -> {
+            runCatching {
+                val uri = Uri.parse("geo:0,0?q=${Uri.encode(action.value)}")
+                context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.onFailure { onShowMessage("Unable to open Maps") }
+        }
+        ContextualActionType.CALL_PHONE -> {
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${action.value}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }
+        ContextualActionType.SEND_EMAIL -> {
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${action.value}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }
+        ContextualActionType.COPY_CODE -> {
+            copyToClipboard(context, action.value)
+            onShowMessage("Copied: ${action.value}")
+        }
+    }
+}
+
+private fun copyToClipboard(context: Context, text: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    cm.setPrimaryClip(ClipData.newPlainText("My Collection", text))
+}
+
+private fun shareItem(context: Context, item: CollectionItem) {
+    val text = buildString {
+        appendLine(item.title)
+        if (item.aiSummary.isNotBlank()) appendLine(item.aiSummary)
+        if (item.sourceUrl.isNotBlank()) appendLine(item.sourceUrl)
+        if (item.bodyText.isNotBlank()) appendLine(item.bodyText)
+    }.trim()
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, item.title)
+        putExtra(Intent.EXTRA_TEXT, text)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    context.startActivity(Intent.createChooser(intent, "Share from My Collection").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+}

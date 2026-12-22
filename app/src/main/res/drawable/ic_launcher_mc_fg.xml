@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Stacked rounded collection card (back) -->
+    <path
+        android:fillColor="#4DFFFFFF"
+        android:pathData="M34,30h34a7,7 0,0 1,7 7v4h-36a7,7 0,0 0,-7 7v24h-2a7,7 0,0 1,-7 -7V37a7,7 0,0 1,7 -7z" />
+    <!-- Primary memory card (front) -->
+    <path
+        android:fillColor="#FCFCFF"
+        android:pathData="M39,38h34a7,7 0,0 1,7 7v28a7,7 0,0 1,-7 7H39a7,7 0,0 1,-7 -7V45a7,7 0,0 1,7 -7z" />
+    <!-- Four-point Galaxy AI sparkle inside card -->
+    <path
+        android:fillColor="#FF4D8D"
+        android:pathData="M56,47 L58.4,54.6 L66,57 L58.4,59.4 L56,67 L53.6,59.4 L46,57 L53.6,54.6 Z" /> <!-- ONEUI-OK: brand accent -->
+    <path
+        android:fillColor="#FF8A3D"
+        android:pathData="M68,45 L69.2,48.8 L73,50 L69.2,51.2 L68,55 L66.8,51.2 L63,50 L66.8,48.8 Z" /> <!-- ONEUI-OK: brand accent -->
+</vector>

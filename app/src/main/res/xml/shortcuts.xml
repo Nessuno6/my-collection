@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="quick_voice"
+        android:enabled="true"
+        android:icon="@drawable/oui_ic_foldable_voice"
+        android:shortcutShortLabel="@string/shortcut_voice_short"
+        android:shortcutLongLabel="@string/shortcut_voice_long">
+        <intent
+            android:action="com.nessuno6.mycollection.ACTION_QUICK_VOICE"
+            android:targetPackage="com.nessuno6.mycollection"
+            android:targetClass="com.nessuno6.mycollection.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="quick_note"
+        android:enabled="true"
+        android:icon="@drawable/oui_tw_ic_ab_edit_mtrl"
+        android:shortcutShortLabel="@string/shortcut_note_short"
+        android:shortcutLongLabel="@string/shortcut_note_long">
+        <intent
+            android:action="com.nessuno6.mycollection.ACTION_QUICK_NOTE"
+            android:targetPackage="com.nessuno6.mycollection"
+            android:targetClass="com.nessuno6.mycollection.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="private_collection"
+        android:enabled="true"
+        android:icon="@drawable/oui_ic_category_security_privacy"
+        android:shortcutShortLabel="@string/shortcut_private_short"
+        android:shortcutLongLabel="@string/shortcut_private_long">
+        <intent
+            android:action="com.nessuno6.mycollection.ACTION_OPEN_PRIVATE"
+            android:targetPackage="com.nessuno6.mycollection"
+            android:targetClass="com.nessuno6.mycollection.MainActivity" />
+    </shortcut>
+</shortcuts>
