@@ -227,6 +227,18 @@ class CollectionPreferences(context: Context) {
         get() = prefs.getLong("last_si_sync_ms", 0L)
         set(value) = prefs.edit().putLong("last_si_sync_ms", value).apply()
 
+    var lastBesSyncMs: Long
+        get() = prefs.getLong("last_bes_sync_ms", 0L)
+        set(value) = prefs.edit().putLong("last_bes_sync_ms", value).apply()
+
+    var lastBesSyncPeer: String
+        get() = prefs.getString("last_bes_sync_peer", "").orEmpty()
+        set(value) = prefs.edit().putString("last_bes_sync_peer", value).apply()
+
+    var lastBesSyncSummary: String
+        get() = prefs.getString("last_bes_sync_summary", "").orEmpty()
+        set(value) = prefs.edit().putString("last_bes_sync_summary", value).apply()
+
     var activeKeyCursor: Int
         get() = prefs.getInt("active_key_cursor", 0)
         set(value) = prefs.edit().putInt("active_key_cursor", value.coerceAtLeast(0)).apply()

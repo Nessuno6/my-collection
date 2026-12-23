@@ -95,6 +95,10 @@ data class MyCollectionUiState(
     val siAiConfig: SiAiConfig? = null,
     val peerOffloadStatus: PeerOffloadStatus? = null,
     val offloadChoiceItemIds: List<String> = emptyList(),
+    // Cross-device sync (Better Ecosystem Services)
+    val besSyncSummary: String = "",
+    val lastBesSyncMs: Long = 0L,
+    val isSyncingCollection: Boolean = false,
     // App Settings
     val captureAnalysisMode: CaptureAnalysisMode = CaptureAnalysisMode.IMMEDIATE_ON_DEVICE,
     val autoAnalyzeOnCapture: Boolean = true,
@@ -127,9 +131,63 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch(Dispatchers.IO) {
             db.deleteAutoSyncedSiItems()
             refreshAll()
+            refreshBesSyncStatus()
+        }
+        viewModelScope.launch {
+            CollectionDatabase.syncChanges.collect {
+                refreshAll()
+                refreshBesSyncStatus()
+            }
         }
         refreshSystemIntelligenceStatus()
         checkForUpdatesIfStale()
+    }
+
+    fun refreshBesSyncStatus() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val besRes = runCatching {
+                ctx.contentResolver.call(
+                    android.net.Uri.parse("content://com.deangelis.betterecosystemservices.devices"),
+                    "mc_sync_status",
+                    null,
+                    null,
+                )
+            }.getOrNull()
+            val summary = besRes?.getString("summary").orEmpty().ifBlank { prefs.lastBesSyncSummary }
+            val ts = besRes?.getLong("last_sync_ms", 0L)?.takeIf { it > 0L } ?: prefs.lastBesSyncMs
+            _state.update {
+                it.copy(
+                    besSyncSummary = summary,
+                    lastBesSyncMs = ts,
+                )
+            }
+        }
+    }
+
+    fun syncCollectionNow() {
+        if (_state.value.isSyncingCollection) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _state.update { it.copy(isSyncingCollection = true) }
+            try {
+                val res = runCatching {
+                    ctx.contentResolver.call(
+                        android.net.Uri.parse("content://com.deangelis.betterecosystemservices.devices"),
+                        "mc_sync_now",
+                        null,
+                        null,
+                    )
+                }.getOrNull()
+                if (res?.getBoolean("ok", false) != true) {
+                    CollectionDatabase.notifyBesCollectionChanged(ctx)
+                }
+                val summary = res?.getString("summary").orEmpty().ifBlank { "Syncing with paired devices…" }
+                _state.update { it.copy(besSyncSummary = summary) }
+                showToast(summary)
+                refreshBesSyncStatus()
+            } finally {
+                _state.update { it.copy(isSyncingCollection = false) }
+            }
+        }
     }
 
     fun refreshAll() {
@@ -607,7 +665,7 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                     }
                     refreshAll()
                     if (!quiet) showToast("Analyzed · ${outcome.engineLabel}")
-                    if (!item.isPrivate && textForProposals.length >= 24) {
+                    if (!item.isPrivate && !outcome.isOffloaded && textForProposals.length >= 24) {
                         viewModelScope.launch(Dispatchers.IO) {
                             siClient.proposeActions(textForProposals, item.id, finalTitle)
                         }

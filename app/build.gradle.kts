@@ -12,8 +12,8 @@ android {
         applicationId = "com.nessuno6.mycollection"
         minSdk = 26
         targetSdk = 37
-        versionCode = 18
-        versionName = "1.11.0"
+        versionCode = 19
+        versionName = "1.12.0"
 
         buildConfigField("String", "GITHUB_OWNER", "\"Nessuno6\"")
         buildConfigField("String", "GITHUB_REPO", "\"my-collection\"")

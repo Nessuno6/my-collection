@@ -17,9 +17,11 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <!-- Package visibility for System Intelligence, Samsung Notes & source app metadata -->
+    <!-- Package visibility for System Intelligence, Better Ecosystem Services, Samsung Notes & source app metadata -->
     <queries>
         <package android:name="com.nessuno6.systemintelligence" />
+        <package android:name="com.deangelis.betterecosystemservices" />
+        <package android:name="com.deangelis.betterecosystemservices.plugin.intelligence" />
         <package android:name="com.samsung.android.app.notes" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
@@ -104,6 +106,12 @@
                 <action android:name="com.nessuno6.mycollection.ACTION_CAPTURE_AND_ANALYZE" />
             </intent-filter>
         </receiver>
+
+        <!-- Zero-trust ContentProvider for Better Ecosystem Services end-to-end encrypted collection sync -->
+        <provider
+            android:name=".sync.CollectionSyncProvider"
+            android:authorities="com.nessuno6.mycollection.sync"
+            android:exported="true" />
 
         <!-- FileProvider for in-app APK auto-update installation & sharing saved items -->
         <provider

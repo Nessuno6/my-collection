@@ -34,6 +34,7 @@ data class ItemAnalysisOutcome(
     val analysis: GeminiItemAnalysis,
     val engineLabel: String,
     val isOnDevice: Boolean,
+    val isOffloaded: Boolean = false,
 )
 
 @Serializable
@@ -268,6 +269,7 @@ class GeminiClient(private val context: Context) {
                 analysis = merged,
                 engineLabel = res.modelName,
                 isOnDevice = true,
+                isOffloaded = res.offloaded,
             )
         }
     }

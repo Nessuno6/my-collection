@@ -2,16 +2,33 @@ package com.nessuno6.mycollection.data
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.File
 import java.util.UUID
+
+data class SyncTombstone(
+    val entityType: String,
+    val entityId: String,
+    val deletedAtMs: Long,
+)
+
+data class SyncImportResult(
+    val applied: Boolean,
+    val needsMedia: Boolean,
+)
 
 class CollectionDatabase private constructor(context: Context) :
     SQLiteOpenHelper(context.applicationContext, DB_NAME, null, DB_VERSION) {
 
+    private val appCtx = context.applicationContext
     private val json = Json { ignoreUnknownKeys = true }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -78,12 +95,38 @@ class CollectionDatabase private constructor(context: Context) :
             )
             """.trimIndent(),
         )
+
+        createTombstonesTable(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            createTombstonesTable(db)
+        }
+    }
+
+    private fun createTombstonesTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS sync_tombstones (
+                entity_type TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                deleted_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (entity_type, entity_id)
+            )
+            """.trimIndent(),
+        )
+    }
+
+    private fun notifyDataChanged(fromSync: Boolean) {
+        _syncChanges.tryEmit(System.currentTimeMillis())
+        if (!fromSync) {
+            notifyBesCollectionChanged(appCtx)
+        }
+    }
 
     @Synchronized
-    fun upsertItem(item: CollectionItem) {
+    fun upsertItem(item: CollectionItem, fromSync: Boolean = false) {
         val db = writableDatabase
         val values = ContentValues().apply {
             put("id", item.id)
@@ -124,10 +167,12 @@ class CollectionDatabase private constructor(context: Context) :
                 put("source_url", item.sourceUrl)
             }
             db.insert("items_fts", null, ftsValues)
+            db.delete("sync_tombstones", "entity_type = ? AND entity_id = ?", arrayOf(ENTITY_ITEM, item.id))
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
+        notifyDataChanged(fromSync)
     }
 
     @Synchronized
@@ -255,7 +300,7 @@ class CollectionDatabase private constructor(context: Context) :
     }
 
     @Synchronized
-    fun moveToTrash(ids: Collection<String>) {
+    fun moveToTrash(ids: Collection<String>, fromSync: Boolean = false) {
         if (ids.isEmpty()) return
         val now = System.currentTimeMillis()
         val db = writableDatabase
@@ -273,10 +318,11 @@ class CollectionDatabase private constructor(context: Context) :
         } finally {
             db.endTransaction()
         }
+        notifyDataChanged(fromSync)
     }
 
     @Synchronized
-    fun restoreFromTrash(ids: Collection<String>) {
+    fun restoreFromTrash(ids: Collection<String>, fromSync: Boolean = false) {
         if (ids.isEmpty()) return
         val now = System.currentTimeMillis()
         val db = writableDatabase
@@ -294,10 +340,11 @@ class CollectionDatabase private constructor(context: Context) :
         } finally {
             db.endTransaction()
         }
+        notifyDataChanged(fromSync)
     }
 
     @Synchronized
-    fun setPrivate(ids: Collection<String>, isPrivate: Boolean) {
+    fun setPrivate(ids: Collection<String>, isPrivate: Boolean, fromSync: Boolean = false) {
         if (ids.isEmpty()) return
         val now = System.currentTimeMillis()
         val db = writableDatabase
@@ -314,10 +361,11 @@ class CollectionDatabase private constructor(context: Context) :
         } finally {
             db.endTransaction()
         }
+        notifyDataChanged(fromSync)
     }
 
     @Synchronized
-    fun assignCollection(ids: Collection<String>, collectionId: String?) {
+    fun assignCollection(ids: Collection<String>, collectionId: String?, fromSync: Boolean = false) {
         if (ids.isEmpty()) return
         val now = System.currentTimeMillis()
         val db = writableDatabase
@@ -334,22 +382,38 @@ class CollectionDatabase private constructor(context: Context) :
         } finally {
             db.endTransaction()
         }
+        notifyDataChanged(fromSync)
     }
 
     @Synchronized
-    fun deletePermanently(ids: Collection<String>) {
+    fun deletePermanently(ids: Collection<String>, fromSync: Boolean = false, deletedAtMs: Long = System.currentTimeMillis()) {
         if (ids.isEmpty()) return
+        val mediaPaths = mutableListOf<String>()
         val db = writableDatabase
         db.beginTransaction()
         try {
             ids.forEach { id ->
+                readableDatabase.rawQuery("SELECT local_media_path FROM items WHERE id = ? LIMIT 1", arrayOf(id)).use { c ->
+                    if (c.moveToFirst()) {
+                        val p = c.getString(0).orEmpty()
+                        if (p.isNotBlank()) mediaPaths.add(p)
+                    }
+                }
                 db.delete("items", "id = ?", arrayOf(id))
                 db.delete("items_fts", "item_id = ?", arrayOf(id))
+                val tomb = ContentValues().apply {
+                    put("entity_type", ENTITY_ITEM)
+                    put("entity_id", id)
+                    put("deleted_at_ms", deletedAtMs)
+                }
+                db.insertWithOnConflict("sync_tombstones", null, tomb, SQLiteDatabase.CONFLICT_REPLACE)
             }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
+        mediaPaths.forEach { p -> runCatching { File(p).takeIf { it.exists() }?.delete() } }
+        notifyDataChanged(fromSync)
     }
 
     @Synchronized
@@ -404,7 +468,8 @@ class CollectionDatabase private constructor(context: Context) :
     }
 
     @Synchronized
-    fun upsertCollection(collection: SmartCollection) {
+    fun upsertCollection(collection: SmartCollection, fromSync: Boolean = false) {
+        val db = writableDatabase
         val cv = ContentValues().apply {
             put("id", collection.id)
             put("name", collection.name)
@@ -415,7 +480,15 @@ class CollectionDatabase private constructor(context: Context) :
             put("created_at_ms", collection.createdAtMs)
             put("updated_at_ms", collection.updatedAtMs)
         }
-        writableDatabase.insertWithOnConflict("collections", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        db.beginTransaction()
+        try {
+            db.insertWithOnConflict("collections", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            db.delete("sync_tombstones", "entity_type = ? AND entity_id = ?", arrayOf(ENTITY_COLLECTION, collection.id))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        notifyDataChanged(fromSync)
     }
 
     @Synchronized
@@ -437,16 +510,141 @@ class CollectionDatabase private constructor(context: Context) :
     }
 
     @Synchronized
-    fun deleteCollection(collectionId: String) {
+    fun deleteCollection(collectionId: String, fromSync: Boolean = false, deletedAtMs: Long = System.currentTimeMillis()) {
         val db = writableDatabase
         db.beginTransaction()
         try {
             val cv = ContentValues().apply { putNull("collection_id") }
             db.update("items", cv, "collection_id = ?", arrayOf(collectionId))
             db.delete("collections", "id = ?", arrayOf(collectionId))
+            val tomb = ContentValues().apply {
+                put("entity_type", ENTITY_COLLECTION)
+                put("entity_id", collectionId)
+                put("deleted_at_ms", deletedAtMs)
+            }
+            db.insertWithOnConflict("sync_tombstones", null, tomb, SQLiteDatabase.CONFLICT_REPLACE)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
+        }
+        notifyDataChanged(fromSync)
+    }
+
+    // ─── Cross-device Sync Helpers ────────────────────────────────────────────
+
+    @Synchronized
+    fun getAllItemsForSync(): List<CollectionItem> {
+        val list = mutableListOf<CollectionItem>()
+        readableDatabase.rawQuery("SELECT * FROM items ORDER BY updated_at_ms DESC", null).use { c ->
+            while (c.moveToNext()) list.add(readItem(c))
+        }
+        return list
+    }
+
+    @Synchronized
+    fun getCollectionById(id: String): SmartCollection? {
+        readableDatabase.rawQuery("SELECT * FROM collections WHERE id = ? LIMIT 1", arrayOf(id)).use { c ->
+            if (!c.moveToFirst()) return null
+            return SmartCollection(
+                id = c.getString(c.getColumnIndexOrThrow("id")),
+                name = c.getString(c.getColumnIndexOrThrow("name")),
+                description = c.getString(c.getColumnIndexOrThrow("description")),
+                aiSummary = c.getString(c.getColumnIndexOrThrow("ai_summary")),
+                colorIndex = c.getInt(c.getColumnIndexOrThrow("color_index")),
+                isAuto = c.getInt(c.getColumnIndexOrThrow("is_auto")) == 1,
+                createdAtMs = c.getLong(c.getColumnIndexOrThrow("created_at_ms")),
+                updatedAtMs = c.getLong(c.getColumnIndexOrThrow("updated_at_ms")),
+            )
+        }
+    }
+
+    @Synchronized
+    fun getAllTombstones(): List<SyncTombstone> {
+        val list = mutableListOf<SyncTombstone>()
+        readableDatabase.rawQuery("SELECT entity_type, entity_id, deleted_at_ms FROM sync_tombstones", null).use { c ->
+            while (c.moveToNext()) {
+                list.add(SyncTombstone(c.getString(0), c.getString(1), c.getLong(2)))
+            }
+        }
+        return list
+    }
+
+    @Synchronized
+    fun getTombstoneDeletedAt(entityType: String, entityId: String): Long? {
+        readableDatabase.rawQuery(
+            "SELECT deleted_at_ms FROM sync_tombstones WHERE entity_type = ? AND entity_id = ? LIMIT 1",
+            arrayOf(entityType, entityId),
+        ).use { c ->
+            return if (c.moveToFirst()) c.getLong(0) else null
+        }
+    }
+
+    @Synchronized
+    fun importCollectionFromSync(incoming: SmartCollection): Boolean {
+        val tomb = getTombstoneDeletedAt(ENTITY_COLLECTION, incoming.id)
+        if (tomb != null && tomb >= incoming.updatedAtMs) return false
+        val local = getCollectionById(incoming.id)
+        if (local != null && local.updatedAtMs >= incoming.updatedAtMs) return false
+        upsertCollection(incoming, fromSync = true)
+        return true
+    }
+
+    @Synchronized
+    fun importItemFromSync(
+        incoming: CollectionItem,
+        incomingHasMedia: Boolean,
+        incomingMediaSha256: String,
+        localMediaSha256: (String) -> String,
+    ): SyncImportResult {
+        val tomb = getTombstoneDeletedAt(ENTITY_ITEM, incoming.id)
+        if (tomb != null && tomb >= incoming.updatedAtMs) {
+            return SyncImportResult(applied = false, needsMedia = false)
+        }
+        val local = getItemById(incoming.id)
+        val localPath = local?.localMediaPath.orEmpty()
+        val localHasMatchingFile = localPath.isNotBlank() && File(localPath).exists() && (
+            incomingMediaSha256.isBlank() || localMediaSha256(localPath) == incomingMediaSha256
+        )
+        val needsMedia = incomingHasMedia && !localHasMatchingFile
+        if (local != null && local.updatedAtMs >= incoming.updatedAtMs) {
+            return SyncImportResult(applied = false, needsMedia = needsMedia)
+        }
+        val merged = incoming.copy(
+            mediaUri = "",
+            localMediaPath = if (localHasMatchingFile) localPath else local?.localMediaPath.orEmpty(),
+        )
+        upsertItem(merged, fromSync = true)
+        return SyncImportResult(applied = true, needsMedia = needsMedia)
+    }
+
+    @Synchronized
+    fun updateItemLocalMediaPath(itemId: String, localMediaPath: String, mimeType: String?) {
+        val cv = ContentValues().apply {
+            put("local_media_path", localMediaPath)
+            if (!mimeType.isNullOrBlank()) put("mime_type", mimeType)
+        }
+        writableDatabase.update("items", cv, "id = ?", arrayOf(itemId))
+        _syncChanges.tryEmit(System.currentTimeMillis())
+    }
+
+    @Synchronized
+    fun applyTombstoneFromSync(entityType: String, entityId: String, deletedAtMs: Long): Boolean {
+        val existingTomb = getTombstoneDeletedAt(entityType, entityId)
+        if (existingTomb != null && existingTomb >= deletedAtMs) return false
+        when (entityType) {
+            ENTITY_ITEM -> {
+                val local = getItemById(entityId)
+                if (local != null && local.updatedAtMs > deletedAtMs) return false
+                deletePermanently(listOf(entityId), fromSync = true, deletedAtMs = deletedAtMs)
+                return true
+            }
+            ENTITY_COLLECTION -> {
+                val local = getCollectionById(entityId)
+                if (local != null && local.updatedAtMs > deletedAtMs) return false
+                deleteCollection(entityId, fromSync = true, deletedAtMs = deletedAtMs)
+                return true
+            }
+            else -> return false
         }
     }
 
@@ -488,7 +686,25 @@ class CollectionDatabase private constructor(context: Context) :
 
     companion object {
         private const val DB_NAME = "my_collection_v1.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
+
+        const val ENTITY_ITEM = "item"
+        const val ENTITY_COLLECTION = "collection"
+        const val ACTION_COLLECTION_CHANGED = "com.nessuno6.mycollection.ACTION_COLLECTION_CHANGED"
+        private const val BES_INTEL_PLUGIN_PKG = "com.deangelis.betterecosystemservices.plugin.intelligence"
+        private const val BES_CORE_PKG = "com.deangelis.betterecosystemservices"
+
+        private val _syncChanges = MutableSharedFlow<Long>(extraBufferCapacity = 16)
+        val syncChanges: SharedFlow<Long> = _syncChanges.asSharedFlow()
+
+        fun notifyBesCollectionChanged(context: Context) {
+            val app = context.applicationContext
+            listOf(BES_INTEL_PLUGIN_PKG, BES_CORE_PKG).forEach { pkg ->
+                runCatching {
+                    app.sendBroadcast(Intent(ACTION_COLLECTION_CHANGED).setPackage(pkg))
+                }
+            }
+        }
 
         @Volatile
         private var instance: CollectionDatabase? = null

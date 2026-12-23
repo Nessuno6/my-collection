@@ -45,6 +45,7 @@ fun LazyListScope.settingsTabContent(
     onSetCaptureAnalysisMode: (CaptureAnalysisMode) -> Unit,
     onSetIncludeSiInAskAi: (Boolean) -> Unit,
     onSetScreenPrivacyInPrivateVault: (Boolean) -> Unit,
+    onSyncCollectionNow: () -> Unit,
     onCheckUpdates: () -> Unit,
     onDownloadUpdate: () -> Unit,
 ) {
@@ -161,6 +162,33 @@ fun LazyListScope.settingsTabContent(
                         checked = state.includeSiInAskAi,
                         onCheckedChange = onSetIncludeSiInAskAi,
                         showDivider = false,
+                    )
+                }
+            }
+        }
+    }
+
+    item(key = "sec-sync") {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Column(Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
+                OneUiSectionLabel("Device sync")
+                OneUiCardGroup {
+                    val syncSummary = state.besSyncSummary.ifBlank {
+                        "Every saved item, collection, and attachment syncs end-to-end encrypted via Better Ecosystem Services"
+                    }
+                    OneUiListRow(
+                        title = "Sync across devices",
+                        value = if (state.isSyncingCollection) "Syncing…" else null,
+                        summary = syncSummary,
+                        showDivider = false,
+                        trailing = {
+                            if (state.isSyncingCollection) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                OneUiTextButton("Sync now", onClick = onSyncCollectionNow)
+                            }
+                        },
+                        onClick = onSyncCollectionNow,
                     )
                 }
             }

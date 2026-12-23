@@ -1296,6 +1296,7 @@ private fun MainTabContentShell(
                         onSetCaptureAnalysisMode = vm::setCaptureAnalysisMode,
                         onSetIncludeSiInAskAi = vm::setIncludeSiInAskAi,
                         onSetScreenPrivacyInPrivateVault = vm::setScreenPrivacyInPrivateVault,
+                        onSyncCollectionNow = vm::syncCollectionNow,
                         onCheckUpdates = { vm.checkForUpdates(manual = true) },
                         onDownloadUpdate = vm::downloadAndInstallUpdate,
                     )

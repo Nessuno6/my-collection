@@ -179,7 +179,7 @@ class ShortcutAnalyzeWorker(
                 val proposalText = listOf(finalTitle, updated.aiSummary, mergedBody)
                     .filter { it.isNotBlank() }
                     .joinToString("\n")
-                if (proposalText.length >= 24) {
+                if (!outcome.isOffloaded && proposalText.length >= 24) {
                     runCatching {
                         SystemIntelligenceClient(applicationContext).proposeActions(proposalText, item.id, finalTitle)
                     }
