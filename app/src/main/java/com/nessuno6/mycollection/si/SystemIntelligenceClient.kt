@@ -312,6 +312,33 @@ class SystemIntelligenceClient(private val context: Context) {
             }
         }
 
+    /**
+     * Cross-app action sync: notifies System Intelligence that an action (e.g. saving a list
+     * to Samsung Notes or adding a calendar event) was already executed in My Collection, so
+     * any matching Pending proposal in System Intelligence is marked Approved automatically.
+     */
+    suspend fun markProposalCompleted(
+        sourceItemId: String,
+        kind: String,
+        title: String,
+    ): Int = withContext(Dispatchers.IO) {
+        if (!isInstalled() || !hasRuntimePermission()) return@withContext 0
+        runCatching {
+            val extras = Bundle().apply {
+                putString("source_item_id", sourceItemId)
+                putString("kind", kind)
+                putString("title", title)
+            }
+            val bundle = context.contentResolver.call(
+                Uri.parse("content://$AUTHORITY"),
+                METHOD_MARK_PROPOSAL_COMPLETED,
+                title,
+                extras,
+            )
+            bundle?.getInt("updated", 0) ?: 0
+        }.getOrDefault(0)
+    }
+
     suspend fun fetchAiConfig(): SiAiConfig? = withContext(Dispatchers.IO) {
         if (!isInstalled() || !hasRuntimePermission()) return@withContext null
         runCatching {
@@ -395,6 +422,7 @@ class SystemIntelligenceClient(private val context: Context) {
         const val METHOD_LOCAL_LLM_STATUS = "local_llm_status"
         const val METHOD_RUN_LOCAL_LLM = "run_local_llm"
         const val METHOD_PROPOSE_ACTIONS = "propose_actions"
+        const val METHOD_MARK_PROPOSAL_COMPLETED = "mark_proposal_completed"
         const val METHOD_AI_CONFIG_STATUS = "ai_config_status"
         const val METHOD_RUN_CLOUD_GEMINI = "run_cloud_gemini"
         const val ACTION_OPEN_AI_SETTINGS = "com.nessuno6.systemintelligence.ACTION_OPEN_AI_SETTINGS"

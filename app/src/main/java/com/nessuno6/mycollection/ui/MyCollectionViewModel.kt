@@ -4,12 +4,15 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.nessuno6.mycollection.ai.AnalysisEnginePreference
 import com.nessuno6.mycollection.ai.GeminiClient
 import com.nessuno6.mycollection.ai.PrivacyContextEngine
 import com.nessuno6.mycollection.capture.CaptureHelper
+import com.nessuno6.mycollection.capture.OvernightAnalysisScheduler
 import com.nessuno6.mycollection.data.AiPrivacyMode
 import com.nessuno6.mycollection.data.AiStatus
 import com.nessuno6.mycollection.data.AskAiMessage
+import com.nessuno6.mycollection.data.CaptureAnalysisMode
 import com.nessuno6.mycollection.data.CollectionDatabase
 import com.nessuno6.mycollection.data.CollectionItem
 import com.nessuno6.mycollection.data.CollectionPreferences
@@ -82,7 +85,8 @@ data class MyCollectionUiState(
     val siLocalLlmName: String = "",
     val siAiConfig: SiAiConfig? = null,
     // App Settings
-    val autoAnalyzeOnCapture: Boolean = false,
+    val captureAnalysisMode: CaptureAnalysisMode = CaptureAnalysisMode.IMMEDIATE_ON_DEVICE,
+    val autoAnalyzeOnCapture: Boolean = true,
     val includeSiInAskAi: Boolean = true,
     val screenPrivacyInPrivateVault: Boolean = true,
     val dismissedSetupBanner: Boolean = false,
@@ -129,6 +133,7 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                     privateItems = priv,
                     trashedItems = trash,
                     collections = cols,
+                    captureAnalysisMode = prefs.captureAnalysisMode,
                     autoAnalyzeOnCapture = prefs.autoAnalyzeOnCapture,
                     includeSiInAskAi = prefs.includeSystemIntelligenceInAskAi,
                     screenPrivacyInPrivateVault = prefs.screenPrivacyInPrivateVault,
@@ -253,13 +258,24 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                 showToast("Already in My Collection")
                 return@launch
             }
-            val item = mapSiItemToCollectionItem(si)
+            val mode = prefs.captureAnalysisMode
+            val canAnalyze = gemini.canAnalyze()
+            val item = mapSiItemToCollectionItem(si).copy(
+                aiStatus = if (canAnalyze) AiStatus.PENDING else AiStatus.LOCAL_ONLY,
+            )
             withContext(Dispatchers.IO) { db.upsertItem(item) }
             refreshAll()
             triggerCaptureRipple()
-            showToast("Saved from System Intelligence")
-            if (prefs.autoAnalyzeOnCapture && gemini.canAnalyze()) {
-                analyzeItemWithGemini(item.id, quiet = true)
+            if (canAnalyze) {
+                if (mode == CaptureAnalysisMode.OVERNIGHT) {
+                    OvernightAnalysisScheduler.enqueuePendingOvernightBatch(ctx)
+                    showToast("Saved · will analyze overnight")
+                } else {
+                    showToast("Saved from System Intelligence")
+                    analyzeItemWithGemini(item.id, quiet = true)
+                }
+            } else {
+                showToast("Saved from System Intelligence")
             }
         }
     }
@@ -318,6 +334,8 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                     append("\n\n").append(preview.description)
                 }
             }
+            val mode = prefs.captureAnalysisMode
+            val canAnalyze = gemini.canAnalyze()
             val item = CollectionItem(
                 id = "item_${UUID.randomUUID().toString().take(12)}",
                 type = if (isLink) ItemType.LINK else ItemType.NOTE,
@@ -330,14 +348,19 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                 tags = if (preview != null) listOf(preview.domain) else emptyList(),
                 contextualActions = CaptureHelper.extractHeuristicActions(body, preview?.url ?: extractedUrl),
                 isPrivate = isPrivate,
-                aiStatus = if (prefs.autoAnalyzeOnCapture && gemini.canAnalyze()) AiStatus.PENDING else AiStatus.LOCAL_ONLY,
+                aiStatus = if (canAnalyze) AiStatus.PENDING else AiStatus.LOCAL_ONLY,
             )
             withContext(Dispatchers.IO) { db.upsertItem(item) }
             refreshAll()
             triggerCaptureRipple()
-            showToast("Saved to My Collection")
-            if (prefs.autoAnalyzeOnCapture && gemini.canAnalyze()) {
+            if (canAnalyze && mode == CaptureAnalysisMode.OVERNIGHT) {
+                OvernightAnalysisScheduler.enqueuePendingOvernightBatch(ctx)
+                showToast("Saved · will analyze overnight")
+            } else if (canAnalyze) {
+                showToast("Saved & analyzing…")
                 analyzeItemWithGemini(item.id, quiet = true)
+            } else {
+                showToast("Saved to My Collection")
             }
         }
     }
@@ -363,7 +386,10 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                 mime.startsWith("image/") -> ItemType.IMAGE
                 else -> ItemType.FILE
             }
-            val shouldAnalyze = (forceAnalyze || prefs.autoAnalyzeOnCapture) && gemini.canAnalyze()
+            val mode = prefs.captureAnalysisMode
+            val canAnalyze = gemini.canAnalyze()
+            val runNow = (forceAnalyze || mode != CaptureAnalysisMode.OVERNIGHT) && canAnalyze
+            val queueOvernight = !forceAnalyze && mode == CaptureAnalysisMode.OVERNIGHT && canAnalyze
             val item = CollectionItem(
                 id = "item_${UUID.randomUUID().toString().take(12)}",
                 type = type,
@@ -387,14 +413,21 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                 localMediaPath = copied?.first.orEmpty(),
                 mimeType = mime,
                 isPrivate = isPrivate,
-                aiStatus = if (shouldAnalyze) AiStatus.PENDING else AiStatus.LOCAL_ONLY,
+                aiStatus = if (runNow || queueOvernight) AiStatus.PENDING else AiStatus.LOCAL_ONLY,
             )
             withContext(Dispatchers.IO) { db.upsertItem(item) }
             refreshAll()
             triggerCaptureRipple()
-            showToast(if (shouldAnalyze) "Saved & analyzing…" else "Saved")
-            if (shouldAnalyze) {
-                analyzeItemWithGemini(item.id, quiet = true)
+            when {
+                runNow -> {
+                    showToast("Saved & analyzing…")
+                    analyzeItemWithGemini(item.id, quiet = true)
+                }
+                queueOvernight -> {
+                    OvernightAnalysisScheduler.enqueuePendingOvernightBatch(ctx)
+                    showToast("Saved · will analyze overnight")
+                }
+                else -> showToast("Saved")
             }
         }
     }
@@ -402,6 +435,8 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
     fun saveRecordedVoiceMemo(file: File, durationMs: Long, isPrivate: Boolean = false) {
         viewModelScope.launch {
             val sec = (durationMs / 1000L).coerceAtLeast(1L)
+            val mode = prefs.captureAnalysisMode
+            val canAnalyze = gemini.canAnalyze()
             val item = CollectionItem(
                 id = "item_${UUID.randomUUID().toString().take(12)}",
                 type = ItemType.VOICE,
@@ -411,14 +446,19 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                 mimeType = "audio/mp4",
                 audioDurationMs = durationMs,
                 isPrivate = isPrivate,
-                aiStatus = if (prefs.autoAnalyzeOnCapture && gemini.canAnalyze()) AiStatus.PENDING else AiStatus.LOCAL_ONLY,
+                aiStatus = if (canAnalyze) AiStatus.PENDING else AiStatus.LOCAL_ONLY,
             )
             withContext(Dispatchers.IO) { db.upsertItem(item) }
             refreshAll()
             triggerCaptureRipple()
-            showToast("Voice memo saved")
-            if (prefs.autoAnalyzeOnCapture && gemini.canAnalyze()) {
+            if (canAnalyze && mode == CaptureAnalysisMode.OVERNIGHT) {
+                OvernightAnalysisScheduler.enqueuePendingOvernightBatch(ctx)
+                showToast("Voice memo saved · will analyze overnight")
+            } else if (canAnalyze) {
+                showToast("Voice memo saved")
                 analyzeItemWithGemini(item.id, quiet = true)
+            } else {
+                showToast("Voice memo saved")
             }
         }
     }
@@ -965,9 +1005,21 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
 
     // ─── App Preferences (AI keys, models & privacy live in System Intelligence) ─
 
+    fun setCaptureAnalysisMode(mode: CaptureAnalysisMode) {
+        prefs.captureAnalysisMode = mode
+        _state.update {
+            it.copy(
+                captureAnalysisMode = mode,
+                autoAnalyzeOnCapture = mode != CaptureAnalysisMode.OVERNIGHT,
+            )
+        }
+        if (mode == CaptureAnalysisMode.OVERNIGHT) {
+            OvernightAnalysisScheduler.enqueuePendingOvernightBatch(ctx)
+        }
+    }
+
     fun setAutoAnalyzeOnCapture(enabled: Boolean) {
-        prefs.autoAnalyzeOnCapture = enabled
-        _state.update { it.copy(autoAnalyzeOnCapture = enabled) }
+        setCaptureAnalysisMode(if (enabled) CaptureAnalysisMode.IMMEDIATE_ON_DEVICE else CaptureAnalysisMode.OVERNIGHT)
     }
 
     fun setIncludeSiInAskAi(enabled: Boolean) {

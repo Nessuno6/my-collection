@@ -159,6 +159,18 @@ class CollectionDatabase private constructor(context: Context) :
     }
 
     @Synchronized
+    fun getPendingAnalysisItems(limit: Int = 50): List<CollectionItem> {
+        val list = mutableListOf<CollectionItem>()
+        readableDatabase.rawQuery(
+            "SELECT * FROM items WHERE is_trashed = 0 AND ai_status = ? ORDER BY created_at_ms ASC LIMIT ?",
+            arrayOf(AiStatus.PENDING.key, limit.toString()),
+        ).use { c ->
+            while (c.moveToNext()) list.add(readItem(c))
+        }
+        return list
+    }
+
+    @Synchronized
     fun getPrivateItems(): List<CollectionItem> {
         val list = mutableListOf<CollectionItem>()
         readableDatabase.rawQuery(

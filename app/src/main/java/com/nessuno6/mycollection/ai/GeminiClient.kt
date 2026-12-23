@@ -6,7 +6,9 @@ import androidx.core.content.FileProvider
 import com.nessuno6.mycollection.capture.CaptureHelper
 import com.nessuno6.mycollection.data.AiPrivacyMode
 import com.nessuno6.mycollection.data.AskAiMessage
+import com.nessuno6.mycollection.data.CaptureAnalysisMode
 import com.nessuno6.mycollection.data.CollectionItem
+import com.nessuno6.mycollection.data.CollectionPreferences
 import com.nessuno6.mycollection.data.ContextualAction
 import com.nessuno6.mycollection.data.ContextualActionType
 import com.nessuno6.mycollection.data.ItemType
@@ -48,11 +50,17 @@ data class GeminiAskResponse(
     val citedIds: List<String> = emptyList(),
 )
 
+enum class AnalysisEnginePreference {
+    AUTO,
+    ON_DEVICE_ONLY,
+    CLOUD_PREFERRED,
+}
+
 /**
- * Delegates AI analysis & Ask AI through System Intelligence, automatically routing between:
- * - Cloud Gemini (when API keys are configured and allowed by System Intelligence's AI Privacy policy)
- * - On-device Local Models (AICore Gemini Nano + ML Kit OCR, or Qwen 3.5 9B) whenever no API key
- *   is set, privacy mode is On-device only, the item is Private, or Cloud fails.
+ * Delegates AI analysis & Ask AI through System Intelligence, routing between:
+ * - Cloud Gemini (when API keys are configured, allowed by AI Privacy policy, and selected)
+ * - On-device Local Models (Qwen 3.5 / AICore Gemini Nano + ML Kit OCR) whenever On-device
+ *   mode is chosen, no API key is set, privacy mode is On-device only, item is Private, or Cloud fails.
  */
 class GeminiClient(private val context: Context) {
 
@@ -78,7 +86,10 @@ class GeminiClient(private val context: Context) {
         return siClient.probeLocalLlmStatus().first
     }
 
-    suspend fun analyzeItem(item: CollectionItem): Result<ItemAnalysisOutcome> =
+    suspend fun analyzeItem(
+        item: CollectionItem,
+        enginePreference: AnalysisEnginePreference = AnalysisEnginePreference.AUTO,
+    ): Result<ItemAnalysisOutcome> =
         withContext(Dispatchers.IO) {
             val mediaUri = resolveShareableMediaUri(item)
             val mediaKind = when (item.type) {
@@ -87,8 +98,18 @@ class GeminiClient(private val context: Context) {
                 else -> null
             }
 
+            val resolvedPref = when (enginePreference) {
+                AnalysisEnginePreference.AUTO -> when (CollectionPreferences(context).captureAnalysisMode) {
+                    CaptureAnalysisMode.IMMEDIATE_ON_DEVICE -> AnalysisEnginePreference.ON_DEVICE_ONLY
+                    CaptureAnalysisMode.IMMEDIATE_API -> AnalysisEnginePreference.CLOUD_PREFERRED
+                    CaptureAnalysisMode.OVERNIGHT -> AnalysisEnginePreference.CLOUD_PREFERRED
+                }
+                else -> enginePreference
+            }
+
             val cfg = siClient.fetchAiConfig()
-            val canUseCloud = cfg != null &&
+            val canUseCloud = resolvedPref != AnalysisEnginePreference.ON_DEVICE_ONLY &&
+                cfg != null &&
                 cfg.hasApiKeys &&
                 cfg.privacyMode != AiPrivacyMode.ON_DEVICE_ONLY &&
                 cfg.allowCollectionInCloud &&

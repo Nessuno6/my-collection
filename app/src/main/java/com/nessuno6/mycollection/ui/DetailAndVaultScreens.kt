@@ -64,6 +64,10 @@ import com.nessuno6.mycollection.R
 import com.nessuno6.mycollection.data.CollectionItem
 import com.nessuno6.mycollection.data.ContextualAction
 import com.nessuno6.mycollection.data.ContextualActionType
+import com.nessuno6.mycollection.si.SystemIntelligenceClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import com.nessuno6.mycollection.data.ItemType
 import com.nessuno6.mycollection.data.SmartCollection
 import com.nessuno6.mycollection.oneui.OneUi
@@ -407,7 +411,13 @@ fun ItemDetailPane(
                                     .clip(CircleShape)
                                     .background(c.background)
                                     .recoilClickable(RecoilKind.Button, CircleShape) {
-                                        executeContextualAction(context, action, onShowMessage)
+                                        executeContextualAction(
+                                            context = context,
+                                            action = action,
+                                            sourceItemId = item.id,
+                                            itemTitle = item.title,
+                                            onShowMessage = onShowMessage,
+                                        )
                                     }
                                     .padding(horizontal = 14.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -978,6 +988,8 @@ private fun executeContextualAction(
     context: Context,
     action: ContextualAction,
     onShowMessage: (String) -> Unit,
+    sourceItemId: String = "",
+    itemTitle: String = "",
 ) {
     when (action.type) {
         ContextualActionType.OPEN_URL -> {
@@ -987,7 +999,7 @@ private fun executeContextualAction(
             }.onFailure { onShowMessage("Unable to open link") }
         }
         ContextualActionType.CALENDAR_EVENT -> {
-            runCatching {
+            val opened = runCatching {
                 val intent = Intent(Intent.ACTION_INSERT).apply {
                     data = CalendarContract.Events.CONTENT_URI
                     putExtra(CalendarContract.Events.TITLE, action.value)
@@ -997,15 +1009,32 @@ private fun executeContextualAction(
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(intent)
-            }.onFailure { onShowMessage("No calendar app found") }
+                true
+            }.onFailure { onShowMessage("No calendar app found") }.getOrDefault(false)
+            if (opened) {
+                syncCompletedActionToSystemIntelligence(
+                    context = context,
+                    sourceItemId = sourceItemId,
+                    kind = "CALENDAR",
+                    title = action.value.ifBlank { itemTitle },
+                )
+            }
         }
         ContextualActionType.SAMSUNG_NOTES_LIST -> {
-            openInSamsungNotes(
+            val opened = openInSamsungNotes(
                 context = context,
-                title = action.value.ifBlank { "List" },
+                title = action.value.ifBlank { itemTitle.ifBlank { "List" } },
                 rawList = action.extra.ifBlank { action.value },
                 onShowMessage = onShowMessage,
             )
+            if (opened) {
+                syncCompletedActionToSystemIntelligence(
+                    context = context,
+                    sourceItemId = sourceItemId,
+                    kind = "NOTES_LIST",
+                    title = action.value.ifBlank { itemTitle },
+                )
+            }
         }
         ContextualActionType.OPEN_MAPS -> {
             runCatching {
@@ -1040,12 +1069,28 @@ private fun formatChecklistBody(raw: String): String {
     return lines.joinToString("\n") { "☐ $it" }
 }
 
+private fun syncCompletedActionToSystemIntelligence(
+    context: Context,
+    sourceItemId: String,
+    kind: String,
+    title: String,
+) {
+    val appCtx = context.applicationContext
+    CoroutineScope(Dispatchers.IO).launch {
+        SystemIntelligenceClient(appCtx).markProposalCompleted(
+            sourceItemId = sourceItemId,
+            kind = kind,
+            title = title,
+        )
+    }
+}
+
 private fun openInSamsungNotes(
     context: Context,
     title: String,
     rawList: String,
     onShowMessage: (String) -> Unit,
-) {
+): Boolean {
     val body = formatChecklistBody(rawList)
     val directNewNote = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
@@ -1057,7 +1102,7 @@ private fun openInSamsungNotes(
         putExtra(Intent.EXTRA_TEXT, body)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-    if (runCatching { context.startActivity(directNewNote); true }.getOrDefault(false)) return
+    if (runCatching { context.startActivity(directNewNote); true }.getOrDefault(false)) return true
 
     val pkgFallback = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
@@ -1066,9 +1111,9 @@ private fun openInSamsungNotes(
         putExtra(Intent.EXTRA_TEXT, body)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-    if (runCatching { context.startActivity(pkgFallback); true }.getOrDefault(false)) return
+    if (runCatching { context.startActivity(pkgFallback); true }.getOrDefault(false)) return true
 
-    runCatching {
+    return runCatching {
         val share = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, title)
@@ -1077,7 +1122,8 @@ private fun openInSamsungNotes(
         context.startActivity(
             Intent.createChooser(share, "Save list to Notes").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
-    }.onFailure { onShowMessage("Samsung Notes not available") }
+        true
+    }.onFailure { onShowMessage("Samsung Notes not available") }.getOrDefault(false)
 }
 
 private fun copyToClipboard(context: Context, text: String) {

@@ -1,6 +1,7 @@
 package com.nessuno6.mycollection
 
 import android.app.Application
+import com.nessuno6.mycollection.capture.OvernightAnalysisScheduler
 import com.nessuno6.mycollection.data.CollectionDatabase
 import com.nessuno6.mycollection.updater.GitHubUpdater
 import kotlinx.coroutines.CoroutineScope
@@ -15,6 +16,7 @@ class MyCollectionApp : Application() {
         super.onCreate()
         GitHubUpdater.ensureNotificationChannel(this)
         GitHubUpdater.scheduleDailyUpdateCheck(this)
+        OvernightAnalysisScheduler.schedulePeriodic(this)
         appScope.launch {
             CollectionDatabase.getInstance(this@MyCollectionApp).purgeExpiredTrash(30)
         }

@@ -98,6 +98,38 @@ enum class ThinkingLevel(val apiValue: String?, val label: String) {
     }
 }
 
+enum class CaptureAnalysisMode(
+    val key: String,
+    val label: String,
+    val shortLabel: String,
+    val summary: String,
+) {
+    IMMEDIATE_ON_DEVICE(
+        key = "IMMEDIATE_ON_DEVICE",
+        label = "Right away (On-device)",
+        shortLabel = "On-device",
+        summary = "Analyze captures immediately on this device (Qwen 3.5 / AICore)",
+    ),
+    IMMEDIATE_API(
+        key = "IMMEDIATE_API",
+        label = "Right away (API key)",
+        shortLabel = "API key",
+        summary = "Analyze captures immediately using your Gemini API key",
+    ),
+    OVERNIGHT(
+        key = "OVERNIGHT",
+        label = "During the night",
+        shortLabel = "Overnight",
+        summary = "Save instantly and batch-analyze while charging overnight",
+    ),
+    ;
+
+    companion object {
+        fun fromKey(raw: String?): CaptureAnalysisMode =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: IMMEDIATE_ON_DEVICE
+    }
+}
+
 data class GeminiModelOption(
     val id: String,
     val displayName: String,
@@ -127,9 +159,17 @@ class CollectionPreferences(context: Context) {
     fun getAllThinkingLevels(modelIds: Collection<String>): Map<String, ThinkingLevel> =
         modelIds.associateWith { getThinkingLevel(it) }
 
+    var captureAnalysisMode: CaptureAnalysisMode
+        get() = CaptureAnalysisMode.fromKey(
+            prefs.getString("capture_analysis_mode", CaptureAnalysisMode.IMMEDIATE_ON_DEVICE.key),
+        )
+        set(value) = prefs.edit().putString("capture_analysis_mode", value.key).apply()
+
     var autoAnalyzeOnCapture: Boolean
-        get() = prefs.getBoolean("auto_analyze_capture", false)
-        set(value) = prefs.edit().putBoolean("auto_analyze_capture", value).apply()
+        get() = captureAnalysisMode != CaptureAnalysisMode.OVERNIGHT
+        set(value) {
+            captureAnalysisMode = if (value) CaptureAnalysisMode.IMMEDIATE_ON_DEVICE else CaptureAnalysisMode.OVERNIGHT
+        }
 
     var includeSystemIntelligenceInAskAi: Boolean
         get() = prefs.getBoolean("include_si_in_ask_ai", true)

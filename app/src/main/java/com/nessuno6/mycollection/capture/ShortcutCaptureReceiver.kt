@@ -21,10 +21,13 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.nessuno6.mycollection.MainActivity
 import com.nessuno6.mycollection.R
+import com.nessuno6.mycollection.ai.AnalysisEnginePreference
 import com.nessuno6.mycollection.ai.GeminiClient
 import com.nessuno6.mycollection.data.AiStatus
+import com.nessuno6.mycollection.data.CaptureAnalysisMode
 import com.nessuno6.mycollection.data.CollectionDatabase
 import com.nessuno6.mycollection.data.CollectionItem
+import com.nessuno6.mycollection.data.CollectionPreferences
 import com.nessuno6.mycollection.data.ItemType
 import com.nessuno6.mycollection.si.SystemIntelligenceClient
 import kotlinx.coroutines.CoroutineScope
@@ -61,6 +64,7 @@ class ShortcutCaptureReceiver : BroadcastReceiver() {
                 val copied = CaptureHelper.copyUriToInternalMedia(appCtx, uri, "png")
                 if (copied != null) {
                     val itemId = "item_${UUID.randomUUID().toString().take(12)}"
+                    val mode = CollectionPreferences(appCtx).captureAnalysisMode
                     val gemini = GeminiClient(appCtx)
                     val canRunAi = gemini.canAnalyze()
                     val item = CollectionItem(
@@ -77,18 +81,28 @@ class ShortcutCaptureReceiver : BroadcastReceiver() {
                     CollectionDatabase.getInstance(appCtx).upsertItem(item)
 
                     if (canRunAi) {
-                        val work = OneTimeWorkRequestBuilder<ShortcutAnalyzeWorker>()
-                            .setInputData(Data.Builder().putString(ShortcutAnalyzeWorker.KEY_ITEM_ID, itemId).build())
-                            .build()
-                        WorkManager.getInstance(appCtx).enqueue(work)
+                        if (mode == CaptureAnalysisMode.OVERNIGHT) {
+                            OvernightAnalysisScheduler.enqueuePendingOvernightBatch(appCtx)
+                        } else {
+                            val work = OneTimeWorkRequestBuilder<ShortcutAnalyzeWorker>()
+                                .setInputData(
+                                    Data.Builder()
+                                        .putString(ShortcutAnalyzeWorker.KEY_ITEM_ID, itemId)
+                                        .putString(ShortcutAnalyzeWorker.KEY_MODE, mode.key)
+                                        .build(),
+                                )
+                                .build()
+                            WorkManager.getInstance(appCtx).enqueue(work)
+                        }
                     }
 
+                    val toastText = when {
+                        !canRunAi -> "Saved (connect System Intelligence to analyze)"
+                        mode == CaptureAnalysisMode.OVERNIGHT -> "Saved · will analyze overnight"
+                        else -> "Saved to My Collection"
+                    }
                     CoroutineScope(Dispatchers.Main).launch {
-                        Toast.makeText(
-                            appCtx,
-                            if (canRunAi) "Saved to My Collection" else "Saved (connect System Intelligence to analyze)",
-                            Toast.LENGTH_SHORT,
-                        ).show()
+                        Toast.makeText(appCtx, toastText, Toast.LENGTH_SHORT).show()
                     }
                 }
             } finally {
@@ -116,7 +130,13 @@ class ShortcutAnalyzeWorker(
         val gemini = GeminiClient(applicationContext)
         if (!gemini.canAnalyze()) return Result.success()
 
-        gemini.analyzeItem(item).fold(
+        val mode = CaptureAnalysisMode.fromKey(inputData.getString(KEY_MODE))
+        val enginePref = when (mode) {
+            CaptureAnalysisMode.IMMEDIATE_ON_DEVICE -> AnalysisEnginePreference.ON_DEVICE_ONLY
+            CaptureAnalysisMode.IMMEDIATE_API -> AnalysisEnginePreference.CLOUD_PREFERRED
+            CaptureAnalysisMode.OVERNIGHT -> AnalysisEnginePreference.ON_DEVICE_ONLY
+        }
+        gemini.analyzeItem(item, enginePreference = enginePref).fold(
             onSuccess = { outcome ->
                 val analysis = outcome.analysis
                 val targetColId = if (item.collectionId == null && analysis.suggestedCollection.isNotBlank()) {
@@ -197,6 +217,7 @@ class ShortcutAnalyzeWorker(
 
     companion object {
         const val KEY_ITEM_ID = "item_id"
+        const val KEY_MODE = "analysis_mode"
         private const val CHANNEL_CAPTURES = "my_collection_captures"
         private const val NOTIF_ID_CAPTURE = 4310
     }

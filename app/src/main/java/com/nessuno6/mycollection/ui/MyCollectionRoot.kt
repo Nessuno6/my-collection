@@ -1175,6 +1175,7 @@ private fun MainTabContentShell(
                         onRequestSiPermission = onRequestSiPermission,
                         onOpenSystemIntelligence = vm::openSystemIntelligenceApp,
                         onOpenSiAiSettings = onOpenSiAiSettings,
+                        onSetCaptureAnalysisMode = vm::setCaptureAnalysisMode,
                         onSetIncludeSiInAskAi = vm::setIncludeSiInAskAi,
                         onSetScreenPrivacyInPrivateVault = vm::setScreenPrivacyInPrivateVault,
                         onCheckUpdates = { vm.checkForUpdates(manual = true) },

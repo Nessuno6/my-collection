@@ -1,7 +1,10 @@
 package com.nessuno6.mycollection.ui
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -9,8 +12,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
@@ -18,9 +23,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import com.nessuno6.mycollection.BuildConfig
+import com.nessuno6.mycollection.data.CaptureAnalysisMode
 import com.nessuno6.mycollection.data.SiConnectionStatus
 import com.nessuno6.mycollection.oneui.OneUi
 import com.nessuno6.mycollection.oneui.OneUiCardGroup
+import com.nessuno6.mycollection.oneui.OneUiChip
 import com.nessuno6.mycollection.oneui.OneUiListRow
 import com.nessuno6.mycollection.oneui.OneUiSectionLabel
 import com.nessuno6.mycollection.oneui.OneUiTextButton
@@ -35,6 +42,7 @@ fun LazyListScope.settingsTabContent(
     onRequestSiPermission: () -> Unit,
     onOpenSystemIntelligence: () -> Unit,
     onOpenSiAiSettings: (section: String) -> Unit,
+    onSetCaptureAnalysisMode: (CaptureAnalysisMode) -> Unit,
     onSetIncludeSiInAskAi: (Boolean) -> Unit,
     onSetScreenPrivacyInPrivateVault: (Boolean) -> Unit,
     onCheckUpdates: () -> Unit,
@@ -78,6 +86,33 @@ fun LazyListScope.settingsTabContent(
             Column(Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
                 OneUiSectionLabel("AI & System Intelligence")
                 OneUiCardGroup {
+                    val mode = state.captureAnalysisMode
+                    OneUiListRow(
+                        title = "Auto-analysis",
+                        value = mode.label,
+                        summary = mode.summary,
+                        showDivider = false,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CaptureAnalysisMode.entries.forEach { opt ->
+                            OneUiChip(
+                                text = opt.shortLabel,
+                                selected = mode == opt,
+                                onClick = { onSetCaptureAnalysisMode(opt) },
+                            )
+                        }
+                    }
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        thickness = 0.5.dp,
+                        color = OneUi.colors.divider,
+                    )
                     OneUiListRow(
                         title = "System Intelligence",
                         value = siValue,
