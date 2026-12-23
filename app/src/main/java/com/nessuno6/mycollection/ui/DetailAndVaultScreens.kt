@@ -225,16 +225,18 @@ fun ItemDetailPane(
                         colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = c.accent, unfocusedBorderColor = c.divider),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = editBody,
-                        onValueChange = { editBody = it },
-                        label = { Text("Extracted text / notes") },
-                        minLines = 3,
-                        shape = OneUiShapes.TileSmall,
-                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = c.accent, unfocusedBorderColor = c.divider),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    if (item.type != ItemType.SCREENSHOT && item.type != ItemType.IMAGE) {
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = editBody,
+                            onValueChange = { editBody = it },
+                            label = { Text(if (item.type == ItemType.VOICE) "Transcript" else "Notes / content") },
+                            minLines = 3,
+                            shape = OneUiShapes.TileSmall,
+                            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = c.accent, unfocusedBorderColor = c.divider),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         value = editTags,
@@ -422,8 +424,12 @@ fun ItemDetailPane(
                 }
             }
 
-            // Extracted Text / Transcript / Body
-            if (item.bodyText.isNotBlank() && !isEditing) {
+            // Transcript / Body (OCR stays indexed in DB for search & AI, hidden on screenshot/image detail)
+            val showBodyCard = item.bodyText.isNotBlank() &&
+                !isEditing &&
+                item.type != ItemType.SCREENSHOT &&
+                item.type != ItemType.IMAGE
+            if (showBodyCard) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -436,11 +442,7 @@ fun ItemDetailPane(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = when (item.type) {
-                                ItemType.VOICE -> "Transcript"
-                                ItemType.SCREENSHOT, ItemType.IMAGE -> "Extracted Text (OCR)"
-                                else -> "Content"
-                            },
+                            text = if (item.type == ItemType.VOICE) "Transcript" else "Content",
                             style = OneUi.type.sectionLabel,
                             color = c.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
@@ -944,7 +946,10 @@ fun CompactItemRowCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val snippet = item.aiSummary.ifBlank { item.bodyText.ifBlank { item.sourceUrl } }
+            val snippet = item.aiSummary.ifBlank {
+                if (item.type == ItemType.SCREENSHOT || item.type == ItemType.IMAGE) item.sourceUrl
+                else item.bodyText.ifBlank { item.sourceUrl }
+            }
             if (snippet.isNotBlank()) {
                 Text(
                     text = snippet,

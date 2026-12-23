@@ -1537,7 +1537,10 @@ private fun CollectionGridCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            val snippet = item.aiSummary.ifBlank { item.bodyText.ifBlank { item.sourceUrl } }
+            val snippet = item.aiSummary.ifBlank {
+                if (item.type == ItemType.SCREENSHOT || item.type == ItemType.IMAGE) item.sourceUrl
+                else item.bodyText.ifBlank { item.sourceUrl }
+            }
             if (snippet.isNotBlank()) {
                 Spacer(Modifier.height(4.dp))
                 Text(
