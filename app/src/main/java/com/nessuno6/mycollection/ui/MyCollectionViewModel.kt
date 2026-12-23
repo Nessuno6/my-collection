@@ -258,7 +258,7 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
             refreshAll()
             triggerCaptureRipple()
             showToast("Saved from System Intelligence")
-            if (prefs.autoAnalyzeOnCapture && gemini.hasEnabledKeys()) {
+            if (prefs.autoAnalyzeOnCapture && gemini.canAnalyze()) {
                 analyzeItemWithGemini(item.id, quiet = true)
             }
         }
@@ -330,13 +330,13 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                 tags = if (preview != null) listOf(preview.domain) else emptyList(),
                 contextualActions = CaptureHelper.extractHeuristicActions(body, preview?.url ?: extractedUrl),
                 isPrivate = isPrivate,
-                aiStatus = if (prefs.autoAnalyzeOnCapture && gemini.hasEnabledKeys()) AiStatus.PENDING else AiStatus.LOCAL_ONLY,
+                aiStatus = if (prefs.autoAnalyzeOnCapture && gemini.canAnalyze()) AiStatus.PENDING else AiStatus.LOCAL_ONLY,
             )
             withContext(Dispatchers.IO) { db.upsertItem(item) }
             refreshAll()
             triggerCaptureRipple()
             showToast("Saved to My Collection")
-            if (prefs.autoAnalyzeOnCapture && gemini.hasEnabledKeys()) {
+            if (prefs.autoAnalyzeOnCapture && gemini.canAnalyze()) {
                 analyzeItemWithGemini(item.id, quiet = true)
             }
         }
@@ -363,7 +363,7 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                 mime.startsWith("image/") -> ItemType.IMAGE
                 else -> ItemType.FILE
             }
-            val shouldAnalyze = (forceAnalyze || prefs.autoAnalyzeOnCapture) && gemini.hasEnabledKeys()
+            val shouldAnalyze = (forceAnalyze || prefs.autoAnalyzeOnCapture) && gemini.canAnalyze()
             val item = CollectionItem(
                 id = "item_${UUID.randomUUID().toString().take(12)}",
                 type = type,
@@ -411,13 +411,13 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                 mimeType = "audio/mp4",
                 audioDurationMs = durationMs,
                 isPrivate = isPrivate,
-                aiStatus = if (prefs.autoAnalyzeOnCapture && gemini.hasEnabledKeys()) AiStatus.PENDING else AiStatus.LOCAL_ONLY,
+                aiStatus = if (prefs.autoAnalyzeOnCapture && gemini.canAnalyze()) AiStatus.PENDING else AiStatus.LOCAL_ONLY,
             )
             withContext(Dispatchers.IO) { db.upsertItem(item) }
             refreshAll()
             triggerCaptureRipple()
             showToast("Voice memo saved")
-            if (prefs.autoAnalyzeOnCapture && gemini.hasEnabledKeys()) {
+            if (prefs.autoAnalyzeOnCapture && gemini.canAnalyze()) {
                 analyzeItemWithGemini(item.id, quiet = true)
             }
         }
@@ -431,15 +431,18 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
 
     fun analyzeItemWithGemini(itemId: String, quiet: Boolean = false) {
         viewModelScope.launch {
-            if (!gemini.hasEnabledKeys()) {
-                if (!quiet) showToast("Add a Gemini API key in System Intelligence → Settings first")
+            if (!gemini.canAnalyze()) {
+                if (!quiet) showToast("Connect System Intelligence or enable a model in Settings first")
                 return@launch
             }
             val item = withContext(Dispatchers.IO) { db.getItemById(itemId) } ?: return@launch
             _state.update { it.copy(analyzingItemIds = it.analyzingItemIds + itemId) }
             val result = gemini.analyzeItem(item)
             result.fold(
-                onSuccess = { analysis ->
+                onSuccess = { outcome ->
+                    val analysis = outcome.analysis
+                    var finalTitle = item.title
+                    var textForProposals = ""
                     withContext(Dispatchers.IO) {
                         val targetCollectionId = if (item.collectionId == null && !item.isPrivate && analysis.suggestedCollection.isNotBlank()) {
                             db.findOrCreateCollectionByName(analysis.suggestedCollection, isAuto = true).id
@@ -460,8 +463,9 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                             .distinctBy { it.lowercase() }
                             .take(8)
 
+                        finalTitle = analysis.title.trim().ifBlank { item.title }
                         val updated = item.copy(
-                            title = analysis.title.trim().ifBlank { item.title },
+                            title = finalTitle,
                             aiSummary = analysis.summary.trim().ifBlank { item.aiSummary },
                             bodyText = mergedBody,
                             tags = mergedTags,
@@ -471,16 +475,24 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                             updatedAtMs = System.currentTimeMillis(),
                         )
                         db.upsertItem(updated)
+                        textForProposals = listOf(finalTitle, updated.aiSummary, mergedBody)
+                            .filter { it.isNotBlank() }
+                            .joinToString("\n")
                     }
                     refreshAll()
-                    if (!quiet) showToast("Analyzed with Gemini")
+                    if (!quiet) showToast("Analyzed · ${outcome.engineLabel}")
+                    if (!item.isPrivate && textForProposals.length >= 24) {
+                        viewModelScope.launch(Dispatchers.IO) {
+                            siClient.proposeActions(textForProposals, item.id, finalTitle)
+                        }
+                    }
                 },
                 onFailure = { err ->
                     withContext(Dispatchers.IO) {
                         db.upsertItem(item.copy(aiStatus = AiStatus.FAILED, updatedAtMs = System.currentTimeMillis()))
                     }
                     refreshAll()
-                    if (!quiet) showToast(err.message ?: "Gemini analysis failed")
+                    if (!quiet) showToast(err.message ?: "Analysis failed")
                 },
             )
             _state.update { it.copy(analyzingItemIds = it.analyzingItemIds - itemId) }
@@ -489,8 +501,8 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
 
     fun summarizeCollectionWithGemini(collectionId: String) {
         viewModelScope.launch {
-            if (!gemini.hasEnabledKeys()) {
-                showToast("Add a Gemini API key in System Intelligence → Settings first")
+            if (!gemini.canAnalyze()) {
+                showToast("Connect System Intelligence or enable a model in Settings first")
                 return@launch
             }
             val col = _state.value.collections.firstOrNull { it.id == collectionId } ?: return@launch

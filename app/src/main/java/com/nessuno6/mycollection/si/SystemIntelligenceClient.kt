@@ -14,6 +14,12 @@ import com.nessuno6.mycollection.data.SiStats
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+data class LocalLlmResult(
+    val reply: String,
+    val modelName: String,
+    val extractedOcr: String = "",
+)
+
 data class SiAiConfig(
     val hasApiKeys: Boolean = false,
     val activeKeyCount: Int = 0,
@@ -234,14 +240,34 @@ class SystemIntelligenceClient(private val context: Context) {
      * Runs an on-device prompt through System Intelligence's local LLM (Gemini Nano via AICore
      * or Qwen 3.5 via LiteRT-LM) so sensitive data like calendar events never leaves the device.
      */
-    suspend fun runLocalLlm(system: String, prompt: String): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+    suspend fun runLocalLlm(system: String, prompt: String): Result<Pair<String, String>> =
+        runLocalLlmWithMedia(system = system, prompt = prompt).map { it.reply to it.modelName }
+
+    /**
+     * Runs an on-device prompt (with optional image URI for on-device OCR + multimodal AICore)
+     * through System Intelligence's local LLM.
+     */
+    suspend fun runLocalLlmWithMedia(
+        system: String,
+        prompt: String,
+        mediaUri: Uri? = null,
+        mediaKind: String? = null,
+        preferOvernight: Boolean = false,
+    ): Result<LocalLlmResult> = withContext(Dispatchers.IO) {
         if (!isInstalled()) return@withContext Result.failure(IllegalStateException("System Intelligence is not installed"))
         if (!hasRuntimePermission()) return@withContext Result.failure(SecurityException("Permission required"))
         runCatching {
-            val extras = android.os.Bundle().apply {
+            if (mediaUri != null) {
+                runCatching {
+                    context.grantUriPermission(PACKAGE_NAME, mediaUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+            val extras = Bundle().apply {
                 putString("system", system)
                 putString("prompt", prompt)
-                putBoolean("prefer_overnight", false)
+                putBoolean("prefer_overnight", preferOvernight)
+                if (mediaUri != null) putString("media_uri", mediaUri.toString())
+                if (!mediaKind.isNullOrBlank()) putString("media_kind", mediaKind)
             }
             val bundle = context.contentResolver.call(
                 Uri.parse("content://$AUTHORITY"),
@@ -252,13 +278,39 @@ class SystemIntelligenceClient(private val context: Context) {
             val ok = bundle.getBoolean("ok", false)
             val reply = bundle.getString("reply").orEmpty().trim()
             val modelName = bundle.getString("model_name").orEmpty().ifBlank { "On-device" }
+            val extractedOcr = bundle.getString("extracted_ocr").orEmpty().trim()
             if (!ok || reply.isBlank()) {
                 val err = bundle.getString("error").orEmpty().ifBlank { "On-device model unavailable" }
                 throw IllegalStateException(err)
             }
-            reply to modelName
+            LocalLlmResult(reply = reply, modelName = modelName, extractedOcr = extractedOcr)
         }
     }
+
+    /**
+     * Forwards analyzed text to System Intelligence so dated events and tasks appear in the
+     * Actions approval queue (best-effort, strictly on-device).
+     */
+    suspend fun proposeActions(text: String, sourceId: String, sourceTitle: String): Result<Int> =
+        withContext(Dispatchers.IO) {
+            if (!isInstalled() || !hasRuntimePermission() || text.isBlank()) {
+                return@withContext Result.success(0)
+            }
+            runCatching {
+                val extras = Bundle().apply {
+                    putString("text", text.take(2200))
+                    putString("source_id", sourceId)
+                    putString("source_title", sourceTitle)
+                }
+                val bundle = context.contentResolver.call(
+                    Uri.parse("content://$AUTHORITY"),
+                    METHOD_PROPOSE_ACTIONS,
+                    text.take(2200),
+                    extras,
+                )
+                bundle?.getInt("created", 0) ?: 0
+            }
+        }
 
     suspend fun fetchAiConfig(): SiAiConfig? = withContext(Dispatchers.IO) {
         if (!isInstalled() || !hasRuntimePermission()) return@withContext null
@@ -342,6 +394,7 @@ class SystemIntelligenceClient(private val context: Context) {
             "com.nessuno6.systemintelligence.permission.ACCESS_INDEXED_FILES"
         const val METHOD_LOCAL_LLM_STATUS = "local_llm_status"
         const val METHOD_RUN_LOCAL_LLM = "run_local_llm"
+        const val METHOD_PROPOSE_ACTIONS = "propose_actions"
         const val METHOD_AI_CONFIG_STATUS = "ai_config_status"
         const val METHOD_RUN_CLOUD_GEMINI = "run_cloud_gemini"
         const val ACTION_OPEN_AI_SETTINGS = "com.nessuno6.systemintelligence.ACTION_OPEN_AI_SETTINGS"

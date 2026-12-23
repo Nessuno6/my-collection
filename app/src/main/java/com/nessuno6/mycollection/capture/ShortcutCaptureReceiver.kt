@@ -26,6 +26,7 @@ import com.nessuno6.mycollection.data.AiStatus
 import com.nessuno6.mycollection.data.CollectionDatabase
 import com.nessuno6.mycollection.data.CollectionItem
 import com.nessuno6.mycollection.data.ItemType
+import com.nessuno6.mycollection.si.SystemIntelligenceClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -61,7 +62,7 @@ class ShortcutCaptureReceiver : BroadcastReceiver() {
                 if (copied != null) {
                     val itemId = "item_${UUID.randomUUID().toString().take(12)}"
                     val gemini = GeminiClient(appCtx)
-                    val hasKeys = gemini.hasEnabledKeys()
+                    val canRunAi = gemini.canAnalyze()
                     val item = CollectionItem(
                         id = itemId,
                         type = ItemType.SCREENSHOT,
@@ -71,11 +72,11 @@ class ShortcutCaptureReceiver : BroadcastReceiver() {
                         mediaUri = "",
                         localMediaPath = copied.first,
                         mimeType = copied.second.ifBlank { "image/png" },
-                        aiStatus = if (hasKeys) AiStatus.PENDING else AiStatus.LOCAL_ONLY,
+                        aiStatus = if (canRunAi) AiStatus.PENDING else AiStatus.LOCAL_ONLY,
                     )
                     CollectionDatabase.getInstance(appCtx).upsertItem(item)
 
-                    if (hasKeys) {
+                    if (canRunAi) {
                         val work = OneTimeWorkRequestBuilder<ShortcutAnalyzeWorker>()
                             .setInputData(Data.Builder().putString(ShortcutAnalyzeWorker.KEY_ITEM_ID, itemId).build())
                             .build()
@@ -85,7 +86,7 @@ class ShortcutCaptureReceiver : BroadcastReceiver() {
                     CoroutineScope(Dispatchers.Main).launch {
                         Toast.makeText(
                             appCtx,
-                            if (hasKeys) "Saved to My Collection" else "Saved (add Gemini key to analyze)",
+                            if (canRunAi) "Saved to My Collection" else "Saved (connect System Intelligence to analyze)",
                             Toast.LENGTH_SHORT,
                         ).show()
                     }
@@ -113,10 +114,11 @@ class ShortcutAnalyzeWorker(
         val db = CollectionDatabase.getInstance(applicationContext)
         val item = db.getItemById(itemId) ?: return Result.success()
         val gemini = GeminiClient(applicationContext)
-        if (!gemini.hasEnabledKeys()) return Result.success()
+        if (!gemini.canAnalyze()) return Result.success()
 
         gemini.analyzeItem(item).fold(
-            onSuccess = { analysis ->
+            onSuccess = { outcome ->
+                val analysis = outcome.analysis
                 val targetColId = if (item.collectionId == null && analysis.suggestedCollection.isNotBlank()) {
                     db.findOrCreateCollectionByName(analysis.suggestedCollection, isAuto = true).id
                 } else {
@@ -146,6 +148,14 @@ class ShortcutAnalyzeWorker(
                 )
                 db.upsertItem(updated)
                 postSavedNotification(applicationContext, finalTitle, updated.aiSummary)
+                val proposalText = listOf(finalTitle, updated.aiSummary, mergedBody)
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n")
+                if (proposalText.length >= 24) {
+                    runCatching {
+                        SystemIntelligenceClient(applicationContext).proposeActions(proposalText, item.id, finalTitle)
+                    }
+                }
             },
             onFailure = {
                 db.upsertItem(item.copy(aiStatus = AiStatus.FAILED, updatedAtMs = System.currentTimeMillis()))
