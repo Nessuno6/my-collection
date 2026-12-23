@@ -296,34 +296,51 @@ class GeminiClient(private val context: Context) {
         localItems: List<CollectionItem>,
         siItems: List<SiIndexedItem>,
         history: List<AskAiMessage>,
+        redactPii: Boolean = true,
     ): Result<GeminiAskResponse> = withContext(Dispatchers.IO) {
-        val localBlock = localItems.take(20).joinToString("\n") { item ->
+        fun clean(raw: String, maxLen: Int): String {
+            val trimmed = raw.take(maxLen)
+            return if (redactPii) PrivacyContextEngine.redactForCloud(trimmed) else trimmed
+        }
+
+        val localBlock = localItems.take(8).joinToString("\n") { item ->
             buildString {
-                append("ID=${item.id} | Type=${item.type.label} | Title=${item.title}")
+                append("ID=${item.id} | Type=${item.type.label} | Title=${clean(item.title, 120)}")
                 if (item.sourceAppName.isNotBlank()) append(" | App=${item.sourceAppName}")
-                if (item.sourceUrl.isNotBlank()) append(" | URL=${item.sourceUrl}")
-                if (item.aiSummary.isNotBlank()) append(" | Summary=${item.aiSummary.take(240)}")
-                if (item.bodyText.isNotBlank()) append(" | Text=${item.bodyText.take(260)}")
+                if (item.sourceUrl.isNotBlank()) append(" | URL=${clean(item.sourceUrl, 160)}")
+                if (item.aiSummary.isNotBlank()) append(" | Summary=${clean(item.aiSummary, 220)}")
+                if (item.bodyText.isNotBlank()) append(" | Text=${clean(item.bodyText, 240)}")
                 if (item.tags.isNotEmpty()) append(" | Tags=${item.tags.joinToString(", ")}")
             }
         }
 
-        val siBlock = siItems.take(15).joinToString("\n") { si ->
+        val siBlock = siItems.take(6).joinToString("\n") { si ->
             buildString {
-                append("SI_ID=${si.id} | Type=${si.type} | Title=${si.title}")
-                if (si.shortDescription.isNotBlank()) append(" | Desc=${si.shortDescription.take(200)}")
-                if (si.bodyText.isNotBlank()) append(" | Text=${si.bodyText.take(240)}")
-                if (si.tags.isNotBlank()) append(" | Tags=${si.tags.take(120)}")
+                append("SI_ID=${si.id} | Type=${si.type} | Title=${clean(si.title, 120)}")
+                if (si.subtitle.isNotBlank()) append(" | Info=${clean(si.subtitle, 120)}")
+                if (si.shortDescription.isNotBlank()) append(" | Desc=${clean(si.shortDescription, 180)}")
+                if (si.bodyText.isNotBlank()) append(" | Text=${clean(si.bodyText, 200)}")
             }
         }
 
-        val recentTurns = history.takeLast(6).joinToString("\n") { msg ->
-            "${if (msg.isUser) "User" else "Assistant"}: ${msg.text.take(300)}"
+        // Never leak private on-device turns (or the user prompts that triggered them) into cloud history
+        val cloudSafeHistory = buildList {
+            for (i in history.indices) {
+                val msg = history[i]
+                if (msg.isPrivateOnDevice) continue
+                val next = history.getOrNull(i + 1)
+                if (msg.isUser && next != null && next.isPrivateOnDevice) continue
+                add(msg)
+            }
+        }
+        val recentTurns = cloudSafeHistory.takeLast(4).joinToString("\n") { msg ->
+            "${if (msg.isUser) "User" else "Assistant"}: ${clean(msg.text, 240)}"
         }
 
         val prompt = """
-            You are the AI assistant inside My Collection, powered by the user's saved Collection items and their on-device System Intelligence index.
-            Answer the user's question accurately using ONLY the provided items when referencing personal data. If nothing matches, say so clearly and suggest what they can save or sync.
+            You are the AI assistant inside My Collection.
+            Only minimal, pre-filtered items matching the user's request are provided below for privacy.
+            Answer accurately using ONLY the provided items when referencing personal data. If nothing matches, say so clearly without guessing.
             Return ONLY valid JSON:
             {
               "answer": "Helpful, direct answer in plain text",
@@ -333,13 +350,13 @@ class GeminiClient(private val context: Context) {
             Recent conversation:
             ${recentTurns.ifBlank { "(none)" }}
 
-            Saved My Collection items:
-            ${localBlock.ifBlank { "(no matching local collection items)" }}
+            Matched My Collection items:
+            ${localBlock.ifBlank { "(none shared)" }}
 
-            System Intelligence on-device index hits:
-            ${siBlock.ifBlank { "(none)" }}
+            Matched device index items:
+            ${siBlock.ifBlank { "(none shared)" }}
 
-            User question: $question
+            User question: ${if (redactPii) PrivacyContextEngine.redactForCloud(question) else question}
         """.trimIndent()
 
         val model = prefs.geminiModel

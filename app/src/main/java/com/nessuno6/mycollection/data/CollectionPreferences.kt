@@ -143,6 +143,36 @@ class CollectionPreferences(context: Context) {
         get() = prefs.getBoolean("screen_privacy_private_vault", true)
         set(value) = prefs.edit().putBoolean("screen_privacy_private_vault", value).apply()
 
+    // ─── AI & API Key Privacy Controls ───────────────────────────────────────────
+
+    var aiPrivacyMode: AiPrivacyMode
+        get() = AiPrivacyMode.fromKey(prefs.getString("ai_privacy_mode", AiPrivacyMode.PRIVATE_HYBRID.key))
+        set(value) = prefs.edit().putString("ai_privacy_mode", value.key).apply()
+
+    var allowCollectionItemsInCloud: Boolean
+        get() = prefs.getBoolean("cloud_allow_collection", true)
+        set(value) = prefs.edit().putBoolean("cloud_allow_collection", value).apply()
+
+    var allowCalendarInCloud: Boolean
+        get() = prefs.getBoolean("cloud_allow_calendar", false)
+        set(value) = prefs.edit().putBoolean("cloud_allow_calendar", value).apply()
+
+    var allowNotificationsContactsInCloud: Boolean
+        get() = prefs.getBoolean("cloud_allow_notif_contacts", false)
+        set(value) = prefs.edit().putBoolean("cloud_allow_notif_contacts", value).apply()
+
+    var allowPhotosFilesInCloud: Boolean
+        get() = prefs.getBoolean("cloud_allow_photos_files", false)
+        set(value) = prefs.edit().putBoolean("cloud_allow_photos_files", value).apply()
+
+    var redactPiiBeforeCloud: Boolean
+        get() = prefs.getBoolean("cloud_redact_pii", true)
+        set(value) = prefs.edit().putBoolean("cloud_redact_pii", value).apply()
+
+    var confirmBeforeCloudSend: Boolean
+        get() = prefs.getBoolean("cloud_confirm_before_send", false)
+        set(value) = prefs.edit().putBoolean("cloud_confirm_before_send", value).apply()
+
     var lastUpdateCheckMs: Long
         get() = prefs.getLong("last_update_check_ms", 0L)
         set(value) = prefs.edit().putLong("last_update_check_ms", value).apply()

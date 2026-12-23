@@ -101,12 +101,51 @@ data class GeminiApiKeyEntry(
     }
 }
 
+enum class AiPrivacyMode(val key: String, val label: String, val shortLabel: String, val summary: String) {
+    ON_DEVICE_ONLY(
+        key = "ON_DEVICE_ONLY",
+        label = "On-device only",
+        shortLabel = "On-device",
+        summary = "Never sends questions or personal items to your Gemini API key",
+    ),
+    PRIVATE_HYBRID(
+        key = "PRIVATE_HYBRID",
+        label = "Private hybrid",
+        shortLabel = "Private",
+        summary = "Calendar, notifications & contacts stay strictly on-device; API key only sees minimal matched Collection items",
+    ),
+    CLOUD_SCOPED(
+        key = "CLOUD_SCOPED",
+        label = "Scoped cloud",
+        shortLabel = "Scoped",
+        summary = "Uses your Gemini API key with strict per-source allowlist and minimal matched snippets only",
+    ),
+    ;
+
+    companion object {
+        fun fromKey(raw: String?): AiPrivacyMode =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: PRIVATE_HYBRID
+    }
+}
+
+data class PendingCloudApproval(
+    val id: String,
+    val question: String,
+    val localItems: List<CollectionItem>,
+    val siItems: List<SiIndexedItem>,
+    val selectedLocalIds: Set<String>,
+    val selectedSiIds: Set<String>,
+    val redactPii: Boolean,
+)
+
 data class AskAiMessage(
     val id: String,
     val isUser: Boolean,
     val text: String,
     val citedItemIds: List<String> = emptyList(),
     val siCitations: List<SiIndexedItem> = emptyList(),
+    val privacyBadge: String = "",
+    val isPrivateOnDevice: Boolean = false,
     val timestampMs: Long = System.currentTimeMillis(),
 )
 

@@ -189,6 +189,36 @@ class SystemIntelligenceClient(private val context: Context) {
         }.getOrDefault(false to "")
     }
 
+    /**
+     * Runs an on-device prompt through System Intelligence's local LLM (Gemini Nano via AICore
+     * or Qwen 3.5 via LiteRT-LM) so sensitive data like calendar events never leaves the device.
+     */
+    suspend fun runLocalLlm(system: String, prompt: String): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+        if (!isInstalled()) return@withContext Result.failure(IllegalStateException("System Intelligence is not installed"))
+        if (!hasRuntimePermission()) return@withContext Result.failure(SecurityException("Permission required"))
+        runCatching {
+            val extras = android.os.Bundle().apply {
+                putString("system", system)
+                putString("prompt", prompt)
+                putBoolean("prefer_overnight", false)
+            }
+            val bundle = context.contentResolver.call(
+                Uri.parse("content://$AUTHORITY"),
+                METHOD_RUN_LOCAL_LLM,
+                prompt,
+                extras,
+            ) ?: throw IllegalStateException("No response from on-device model")
+            val ok = bundle.getBoolean("ok", false)
+            val reply = bundle.getString("reply").orEmpty().trim()
+            val modelName = bundle.getString("model_name").orEmpty().ifBlank { "On-device" }
+            if (!ok || reply.isBlank()) {
+                val err = bundle.getString("error").orEmpty().ifBlank { "On-device model unavailable" }
+                throw IllegalStateException(err)
+            }
+            reply to modelName
+        }
+    }
+
     companion object {
         const val PACKAGE_NAME = "com.nessuno6.systemintelligence"
         const val AUTHORITY = "com.nessuno6.systemintelligence.provider"

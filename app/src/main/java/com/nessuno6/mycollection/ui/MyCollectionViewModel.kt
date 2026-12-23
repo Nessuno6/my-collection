@@ -5,7 +5,9 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.nessuno6.mycollection.ai.GeminiClient
+import com.nessuno6.mycollection.ai.PrivacyContextEngine
 import com.nessuno6.mycollection.capture.CaptureHelper
+import com.nessuno6.mycollection.data.AiPrivacyMode
 import com.nessuno6.mycollection.data.AiStatus
 import com.nessuno6.mycollection.data.AskAiMessage
 import com.nessuno6.mycollection.data.CollectionDatabase
@@ -14,6 +16,7 @@ import com.nessuno6.mycollection.data.CollectionPreferences
 import com.nessuno6.mycollection.data.EncryptedKeyStore
 import com.nessuno6.mycollection.data.GeminiApiKeyEntry
 import com.nessuno6.mycollection.data.ItemType
+import com.nessuno6.mycollection.data.PendingCloudApproval
 import com.nessuno6.mycollection.data.SiConnectionStatus
 import com.nessuno6.mycollection.data.SiIndexedItem
 import com.nessuno6.mycollection.data.SiStats
@@ -38,11 +41,13 @@ enum class MainTab(val label: String) {
     ALL("All"),
     COLLECTIONS("Collections"),
     ASK_AI("Ask AI"),
+    SETTINGS("Settings"),
 }
 
 enum class SubPage {
     NONE,
-    SETTINGS,
+    API_KEYS,
+    AI_PRIVACY,
     PRIVATE_VAULT,
     RECYCLE_BIN,
     COLLECTION_DETAIL,
@@ -73,6 +78,7 @@ data class MyCollectionUiState(
     val isSearching: Boolean = false,
     val askMessages: List<AskAiMessage> = emptyList(),
     val isAskingAi: Boolean = false,
+    val pendingCloudApproval: PendingCloudApproval? = null,
     // System Intelligence
     val siStatus: SiConnectionStatus = SiConnectionStatus.NOT_INSTALLED,
     val siStats: SiStats? = null,
@@ -88,6 +94,13 @@ data class MyCollectionUiState(
     val autoAnalyzeOnCapture: Boolean = false,
     val includeSiInAskAi: Boolean = true,
     val screenPrivacyInPrivateVault: Boolean = true,
+    val aiPrivacyMode: AiPrivacyMode = AiPrivacyMode.PRIVATE_HYBRID,
+    val allowCollectionItemsInCloud: Boolean = true,
+    val allowCalendarInCloud: Boolean = false,
+    val allowNotificationsContactsInCloud: Boolean = false,
+    val allowPhotosFilesInCloud: Boolean = false,
+    val redactPiiBeforeCloud: Boolean = true,
+    val confirmBeforeCloudSend: Boolean = false,
     val dismissedSetupBanner: Boolean = false,
     // Updates
     val updateInfo: UpdateInfo? = null,
@@ -140,6 +153,13 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                     autoAnalyzeOnCapture = prefs.autoAnalyzeOnCapture,
                     includeSiInAskAi = prefs.includeSystemIntelligenceInAskAi,
                     screenPrivacyInPrivateVault = prefs.screenPrivacyInPrivateVault,
+                    aiPrivacyMode = prefs.aiPrivacyMode,
+                    allowCollectionItemsInCloud = prefs.allowCollectionItemsInCloud,
+                    allowCalendarInCloud = prefs.allowCalendarInCloud,
+                    allowNotificationsContactsInCloud = prefs.allowNotificationsContactsInCloud,
+                    allowPhotosFilesInCloud = prefs.allowPhotosFilesInCloud,
+                    redactPiiBeforeCloud = prefs.redactPiiBeforeCloud,
+                    confirmBeforeCloudSend = prefs.confirmBeforeCloudSend,
                     lastUpdateCheckMs = prefs.lastUpdateCheckMs,
                 )
             }
@@ -539,66 +559,272 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
         val clean = question.trim()
         if (clean.isBlank()) return
         val userMsg = AskAiMessage(id = "msg_${UUID.randomUUID().toString().take(8)}", isUser = true, text = clean)
-        _state.update { it.copy(askMessages = it.askMessages + userMsg, isAskingAi = true, searchQuery = "") }
+        _state.update {
+            it.copy(
+                askMessages = it.askMessages + userMsg,
+                isAskingAi = true,
+                searchQuery = "",
+                pendingCloudApproval = null,
+            )
+        }
 
         viewModelScope.launch {
-            // Gather local candidates (FTS search + recent context) + System Intelligence semantic hits
+            val scope = PrivacyContextEngine.analyzeQuery(clean)
+
+            // 1. Narrow local Collection retrieval (zero blind recent-item dumping)
             val localHits = withContext(Dispatchers.IO) {
-                val matched = db.searchItems(clean, includePrivate = false, limit = 14)
-                val recent = db.getActiveItems(includePrivate = false).take(10)
-                (matched + recent).distinctBy { it.id }.take(20)
+                val fts = db.searchItems(scope.narrowSearchQuery, includePrivate = false, limit = 10)
+                val allActive = if (fts.isEmpty()) db.getActiveItems(includePrivate = false) else emptyList()
+                PrivacyContextEngine.selectLocalItems(
+                    ftsMatched = fts,
+                    allActiveItems = allActive,
+                    scope = scope,
+                    maxItems = 6,
+                )
             }
-            val siHits = if (prefs.includeSystemIntelligenceInAskAi && _state.value.siStatus == SiConnectionStatus.CONNECTED) {
-                siClient.search(clean, semantic = true, limit = 12).getOrDefault(emptyList())
+
+            // 2. Narrow on-device System Intelligence retrieval (never scans/dumps the whole calendar)
+            val rawSiHits = if (prefs.includeSystemIntelligenceInAskAi && _state.value.siStatus == SiConnectionStatus.CONNECTED) {
+                if (scope.isCalendarIntent) {
+                    val calHits = if (scope.keywords.isNotEmpty() || scope.dateHintToken != null) {
+                        siClient.search(
+                            query = scope.narrowSearchQuery,
+                            type = "CALENDAR",
+                            semantic = true,
+                            limit = 6,
+                        ).getOrDefault(emptyList())
+                    } else {
+                        // Broad date window (e.g. "this week" / "next week") without scanning entire calendar history
+                        siClient.fetchRecentItems(type = "CALENDAR", limit = 12).getOrDefault(emptyList())
+                    }
+                    // Also check if the user saved an event note/screenshot in SI only when topic keywords exist
+                    val extraHits = if (scope.keywords.isNotEmpty()) {
+                        siClient.search(query = scope.narrowSearchQuery, semantic = true, limit = 4)
+                            .getOrDefault(emptyList())
+                            .filterNot { it.type.equals("CALENDAR", ignoreCase = true) }
+                    } else {
+                        emptyList()
+                    }
+                    (calHits + extraHits).distinctBy { it.id }
+                } else {
+                    siClient.search(query = scope.narrowSearchQuery, semantic = true, limit = 6)
+                        .getOrDefault(emptyList())
+                }
             } else {
                 emptyList()
             }
 
-            if (!gemini.hasEnabledKeys()) {
-                val fallbackText = buildString {
-                    appendLine("No Gemini API key is configured yet. Showing instant on-device matches:")
-                    appendLine("• ${localHits.size} items in My Collection")
-                    if (siHits.isNotEmpty()) appendLine("• ${siHits.size} semantic hits from System Intelligence")
-                    append("Add your Gemini API key in Settings for full AI answers and summaries.")
-                }
-                val reply = AskAiMessage(
-                    id = "msg_${UUID.randomUUID().toString().take(8)}",
-                    isUser = false,
-                    text = fallbackText,
-                    citedItemIds = localHits.take(4).map { it.id },
-                    siCitations = siHits.take(4),
-                )
-                _state.update { it.copy(askMessages = it.askMessages + reply, isAskingAi = false) }
+            val siHits = PrivacyContextEngine.filterSiHits(
+                hits = rawSiHits,
+                scope = scope,
+                maxCalendarHits = 5,
+                maxOtherHits = 5,
+            )
+
+            // 3. Apply Privacy Policy (Calendar/Notifications/Contacts stay strictly on-device by default)
+            val policy = currentCloudDataPolicy()
+            val plan = PrivacyContextEngine.buildContextPlan(
+                scope = scope,
+                matchedLocal = localHits,
+                matchedSi = siHits,
+                policy = policy,
+                hasCloudApiKey = gemini.hasEnabledKeys(),
+            )
+
+            if (plan.shouldAnswerStrictlyOnDevice) {
+                answerOnDevice(clean, plan.scope, plan.matchedLocalItems, plan.matchedSiItems)
                 return@launch
             }
 
-            gemini.askCollection(clean, localHits, siHits, _state.value.askMessages).fold(
-                onSuccess = { response ->
-                    val validLocalIds = localHits.map { it.id }.toSet()
-                    val cited = response.citedIds.filter { it in validLocalIds }
-                    val reply = AskAiMessage(
-                        id = "msg_${UUID.randomUUID().toString().take(8)}",
-                        isUser = false,
-                        text = response.answer.ifBlank { "I couldn't find a matching answer in your collection." },
-                        citedItemIds = cited,
-                        siCitations = siHits.take(4),
+            // 4. Optional explicit user approval before sharing matched personal snippets with Cloud API
+            if (policy.confirmBeforeCloudSend && (plan.cloudLocalItems.isNotEmpty() || plan.cloudSiItems.isNotEmpty())) {
+                _state.update {
+                    it.copy(
+                        isAskingAi = false,
+                        pendingCloudApproval = PendingCloudApproval(
+                            id = "approval_${UUID.randomUUID().toString().take(8)}",
+                            question = clean,
+                            localItems = plan.cloudLocalItems,
+                            siItems = plan.cloudSiItems,
+                            selectedLocalIds = plan.cloudLocalItems.map { item -> item.id }.toSet(),
+                            selectedSiIds = plan.cloudSiItems.map { si -> si.id }.toSet(),
+                            redactPii = policy.redactPiiBeforeCloud,
+                        ),
                     )
-                    _state.update { it.copy(askMessages = it.askMessages + reply, isAskingAi = false) }
-                },
-                onFailure = { err ->
-                    val reply = AskAiMessage(
-                        id = "msg_${UUID.randomUUID().toString().take(8)}",
-                        isUser = false,
-                        text = "Gemini couldn't answer right now: ${err.message ?: "Unknown error"}",
-                    )
-                    _state.update { it.copy(askMessages = it.askMessages + reply, isAskingAi = false) }
-                },
+                }
+                return@launch
+            }
+
+            sendScopedToGemini(
+                question = clean,
+                localItems = plan.cloudLocalItems,
+                siItems = plan.cloudSiItems,
+                redactPii = policy.redactPiiBeforeCloud,
             )
         }
     }
 
+    fun togglePendingCloudLocalItem(itemId: String) {
+        _state.update { s ->
+            val p = s.pendingCloudApproval ?: return@update s
+            val next = if (itemId in p.selectedLocalIds) p.selectedLocalIds - itemId else p.selectedLocalIds + itemId
+            s.copy(pendingCloudApproval = p.copy(selectedLocalIds = next))
+        }
+    }
+
+    fun togglePendingCloudSiItem(siId: String) {
+        _state.update { s ->
+            val p = s.pendingCloudApproval ?: return@update s
+            val next = if (siId in p.selectedSiIds) p.selectedSiIds - siId else p.selectedSiIds + siId
+            s.copy(pendingCloudApproval = p.copy(selectedSiIds = next))
+        }
+    }
+
+    fun approvePendingCloudSend() {
+        val pending = _state.value.pendingCloudApproval ?: return
+        _state.update { it.copy(pendingCloudApproval = null, isAskingAi = true) }
+        val chosenLocal = pending.localItems.filter { it.id in pending.selectedLocalIds }
+        val chosenSi = pending.siItems.filter { it.id in pending.selectedSiIds }
+        viewModelScope.launch {
+            sendScopedToGemini(
+                question = pending.question,
+                localItems = chosenLocal,
+                siItems = chosenSi,
+                redactPii = pending.redactPii,
+            )
+        }
+    }
+
+    fun answerPendingOnDevice() {
+        val pending = _state.value.pendingCloudApproval ?: return
+        _state.update { it.copy(pendingCloudApproval = null, isAskingAi = true) }
+        viewModelScope.launch {
+            val scope = PrivacyContextEngine.analyzeQuery(pending.question)
+            answerOnDevice(pending.question, scope, pending.localItems, pending.siItems)
+        }
+    }
+
+    fun dismissPendingCloudApproval() {
+        _state.update { it.copy(pendingCloudApproval = null) }
+    }
+
+    private suspend fun answerOnDevice(
+        question: String,
+        scope: PrivacyContextEngine.QueryScope,
+        localItems: List<CollectionItem>,
+        siItems: List<SiIndexedItem>,
+    ) {
+        val hasAnyContext = localItems.isNotEmpty() || siItems.isNotEmpty()
+        var answerText = ""
+        var badge = "On-device · Private"
+
+        // Try System Intelligence's on-device LLM (Gemini Nano / Qwen) if ready and we have context or general question
+        if (_state.value.siStatus == SiConnectionStatus.CONNECTED && _state.value.siLocalLlmReady && hasAnyContext) {
+            val contextLines = buildString {
+                if (siItems.isNotEmpty()) {
+                    appendLine("Matched device items:")
+                    siItems.take(5).forEach { si ->
+                        appendLine("- [${si.type}] ${si.title} (${si.subtitle}) ${si.bodyText.take(160)}".trim())
+                    }
+                }
+                if (localItems.isNotEmpty()) {
+                    appendLine("Matched My Collection items:")
+                    localItems.take(5).forEach { item ->
+                        val snip = item.aiSummary.ifBlank { item.bodyText.take(160) }
+                        appendLine("- [${item.type.label}] ${item.title}: $snip")
+                    }
+                }
+            }
+            val systemPrompt = "You are a private on-device assistant. Answer concisely using ONLY the provided items. Do not invent details."
+            val userPrompt = "$contextLines\nQuestion: $question"
+            siClient.runLocalLlm(systemPrompt, userPrompt).onSuccess { (reply, modelName) ->
+                if (reply.isNotBlank()) {
+                    answerText = reply.replace(Regex("<think>[\\s\\S]*?</think>"), "").trim()
+                    badge = "On-device · $modelName"
+                }
+            }
+        }
+
+        if (answerText.isBlank()) {
+            answerText = PrivacyContextEngine.buildDeterministicOnDeviceAnswer(scope, localItems, siItems)
+        }
+
+        val reply = AskAiMessage(
+            id = "msg_${UUID.randomUUID().toString().take(8)}",
+            isUser = false,
+            text = answerText,
+            citedItemIds = localItems.take(4).map { it.id },
+            siCitations = siItems.take(4),
+            privacyBadge = badge,
+            isPrivateOnDevice = true,
+        )
+        _state.update { it.copy(askMessages = it.askMessages + reply, isAskingAi = false) }
+    }
+
+    private suspend fun sendScopedToGemini(
+        question: String,
+        localItems: List<CollectionItem>,
+        siItems: List<SiIndexedItem>,
+        redactPii: Boolean,
+    ) {
+        val totalShared = localItems.size + siItems.size
+        val badge = buildString {
+            append("Gemini · ")
+            when (totalShared) {
+                0 -> append("No personal items")
+                1 -> append("1 item shared")
+                else -> append("$totalShared items shared")
+            }
+            if (redactPii && totalShared > 0) append(" · Redacted")
+        }
+
+        gemini.askCollection(
+            question = question,
+            localItems = localItems,
+            siItems = siItems,
+            history = _state.value.askMessages,
+            redactPii = redactPii,
+        ).fold(
+            onSuccess = { response ->
+                val validLocalIds = localItems.map { it.id }.toSet()
+                val cited = response.citedIds.filter { it in validLocalIds }
+                val reply = AskAiMessage(
+                    id = "msg_${UUID.randomUUID().toString().take(8)}",
+                    isUser = false,
+                    text = response.answer.ifBlank { "I couldn't find a matching answer in the shared items." },
+                    citedItemIds = cited,
+                    siCitations = siItems.take(4),
+                    privacyBadge = badge,
+                    isPrivateOnDevice = false,
+                )
+                _state.update { it.copy(askMessages = it.askMessages + reply, isAskingAi = false) }
+            },
+            onFailure = { err ->
+                val reply = AskAiMessage(
+                    id = "msg_${UUID.randomUUID().toString().take(8)}",
+                    isUser = false,
+                    text = "Gemini couldn't answer right now: ${err.message ?: "Unknown error"}",
+                    privacyBadge = "Cloud error",
+                    isPrivateOnDevice = false,
+                )
+                _state.update { it.copy(askMessages = it.askMessages + reply, isAskingAi = false) }
+            },
+        )
+    }
+
+    private fun currentCloudDataPolicy(): PrivacyContextEngine.CloudDataPolicy =
+        PrivacyContextEngine.CloudDataPolicy(
+            mode = prefs.aiPrivacyMode,
+            allowCollectionItemsInCloud = prefs.allowCollectionItemsInCloud,
+            allowCalendarInCloud = prefs.allowCalendarInCloud,
+            allowNotificationsContactsInCloud = prefs.allowNotificationsContactsInCloud,
+            allowPhotosFilesInCloud = prefs.allowPhotosFilesInCloud,
+            redactPiiBeforeCloud = prefs.redactPiiBeforeCloud,
+            confirmBeforeCloudSend = prefs.confirmBeforeCloudSend,
+        )
+
     fun clearAskHistory() {
-        _state.update { it.copy(askMessages = emptyList()) }
+        _state.update { it.copy(askMessages = emptyList(), pendingCloudApproval = null) }
     }
 
     // ─── Item & Collection Mutations ─────────────────────────────────────────────
@@ -859,6 +1085,41 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
     fun setScreenPrivacyInPrivateVault(enabled: Boolean) {
         prefs.screenPrivacyInPrivateVault = enabled
         _state.update { it.copy(screenPrivacyInPrivateVault = enabled) }
+    }
+
+    fun setAiPrivacyMode(mode: AiPrivacyMode) {
+        prefs.aiPrivacyMode = mode
+        _state.update { it.copy(aiPrivacyMode = mode) }
+    }
+
+    fun setAllowCollectionItemsInCloud(enabled: Boolean) {
+        prefs.allowCollectionItemsInCloud = enabled
+        _state.update { it.copy(allowCollectionItemsInCloud = enabled) }
+    }
+
+    fun setAllowCalendarInCloud(enabled: Boolean) {
+        prefs.allowCalendarInCloud = enabled
+        _state.update { it.copy(allowCalendarInCloud = enabled) }
+    }
+
+    fun setAllowNotificationsContactsInCloud(enabled: Boolean) {
+        prefs.allowNotificationsContactsInCloud = enabled
+        _state.update { it.copy(allowNotificationsContactsInCloud = enabled) }
+    }
+
+    fun setAllowPhotosFilesInCloud(enabled: Boolean) {
+        prefs.allowPhotosFilesInCloud = enabled
+        _state.update { it.copy(allowPhotosFilesInCloud = enabled) }
+    }
+
+    fun setRedactPiiBeforeCloud(enabled: Boolean) {
+        prefs.redactPiiBeforeCloud = enabled
+        _state.update { it.copy(redactPiiBeforeCloud = enabled) }
+    }
+
+    fun setConfirmBeforeCloudSend(enabled: Boolean) {
+        prefs.confirmBeforeCloudSend = enabled
+        _state.update { it.copy(confirmBeforeCloudSend = enabled) }
     }
 
     // ─── Auto-Updates ────────────────────────────────────────────────────────────

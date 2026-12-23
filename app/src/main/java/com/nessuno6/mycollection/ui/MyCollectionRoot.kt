@@ -71,9 +71,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.nessuno6.mycollection.R
+import com.nessuno6.mycollection.data.AiPrivacyMode
 import com.nessuno6.mycollection.data.AiStatus
 import com.nessuno6.mycollection.data.CollectionItem
 import com.nessuno6.mycollection.data.ItemType
+import com.nessuno6.mycollection.data.PendingCloudApproval
 import com.nessuno6.mycollection.data.SiConnectionStatus
 import com.nessuno6.mycollection.data.SiIndexedItem
 import com.nessuno6.mycollection.data.SmartCollection
@@ -167,25 +169,30 @@ fun MyCollectionRoot(
             else -> 2
         }
 
-        // Full-screen subpages (Settings, Private Vault, Recycle Bin, Collection Detail, or compact Item Detail)
+        // Full-screen subpages (API keys, AI privacy, Private Vault, Recycle Bin, Collection Detail, or compact Item Detail)
         when {
-            state.subPage == SubPage.SETTINGS -> {
-                SettingsScreen(
+            state.subPage == SubPage.API_KEYS -> {
+                ApiKeysScreen(
                     state = state,
                     onBack = { vm.closeSubPage() },
                     onAddGeminiKey = vm::addGeminiApiKey,
                     onToggleGeminiKey = vm::toggleGeminiApiKey,
                     onTestGeminiKey = vm::testGeminiApiKey,
                     onDeleteGeminiKey = vm::deleteGeminiApiKey,
-                    onSetGeminiModel = vm::setGeminiModel,
-                    onSetThinkingLevel = vm::setThinkingLevel,
-                    onRefreshModels = { vm.refreshAvailableModels(silent = false) },
-                    onRequestSiPermission = onRequestSiPermission,
-                    onOpenSystemIntelligence = vm::openSystemIntelligenceApp,
-                    onSetIncludeSiInAskAi = vm::setIncludeSiInAskAi,
-                    onSetScreenPrivacyInPrivateVault = vm::setScreenPrivacyInPrivateVault,
-                    onCheckUpdates = { vm.checkForUpdates(manual = true) },
-                    onDownloadUpdate = vm::downloadAndInstallUpdate,
+                )
+            }
+
+            state.subPage == SubPage.AI_PRIVACY -> {
+                AiPrivacyScreen(
+                    state = state,
+                    onBack = { vm.closeSubPage() },
+                    onSetPrivacyMode = vm::setAiPrivacyMode,
+                    onSetAllowCollectionInCloud = vm::setAllowCollectionItemsInCloud,
+                    onSetAllowCalendarInCloud = vm::setAllowCalendarInCloud,
+                    onSetAllowNotifContactsInCloud = vm::setAllowNotificationsContactsInCloud,
+                    onSetAllowPhotosFilesInCloud = vm::setAllowPhotosFilesInCloud,
+                    onSetRedactPii = vm::setRedactPiiBeforeCloud,
+                    onSetConfirmBeforeSend = vm::setConfirmBeforeCloudSend,
                 )
             }
 
@@ -265,6 +272,11 @@ fun MyCollectionRoot(
                         icon = painterResource(R.drawable.oui_tw_ic_ai_assistant),
                         iconMotion = OneUiNavIconMotion.Tilt,
                     ),
+                    OneUiNavItem(
+                        label = MainTab.SETTINGS.label,
+                        icon = painterResource(R.drawable.oui_tw_ic_ab_setting_mtrl),
+                        iconMotion = OneUiNavIconMotion.Rotate,
+                    ),
                 )
 
                 val topActions = listOf(
@@ -295,7 +307,6 @@ fun MyCollectionRoot(
                                 if (!state.privateVaultUnlocked) onRequestBiometricUnlock()
                             },
                             onOpenRecycleBin = { vm.openSubPage(SubPage.RECYCLE_BIN) },
-                            onOpenSettings = { vm.openSubPage(SubPage.SETTINGS) },
                         )
                     }
 
@@ -330,8 +341,10 @@ fun MyCollectionRoot(
                             },
                             onOpenSettings = {
                                 overflowExpanded = false
-                                vm.openSubPage(SubPage.SETTINGS)
+                                vm.selectTab(MainTab.SETTINGS)
                             },
+                            onOpenApiKeys = { vm.openSubPage(SubPage.API_KEYS) },
+                            onOpenAiPrivacy = { vm.openSubPage(SubPage.AI_PRIVACY) },
                             onOpenCreateCollection = { showCreateCollectionModal = true },
                             onAssignSelectedToCollection = { ids -> assignCollectionTargetIds = ids },
                             onRequestSiPermission = onRequestSiPermission,
@@ -508,7 +521,6 @@ private fun OneUiAdaptiveNavRail(
     onSelect: (Int) -> Unit,
     onOpenPrivate: () -> Unit,
     onOpenRecycleBin: () -> Unit,
-    onOpenSettings: () -> Unit,
 ) {
     val c = OneUi.colors
     Column(
@@ -581,7 +593,6 @@ private fun OneUiAdaptiveNavRail(
         val utilityItems = listOf(
             Triple("Private Collection", R.drawable.mc_ic_lock, onOpenPrivate),
             Triple("Recycle bin", R.drawable.mc_ic_trash, onOpenRecycleBin),
-            Triple("Settings", R.drawable.oui_tw_ic_ab_setting_mtrl, onOpenSettings),
         )
         utilityItems.forEach { (label, iconRes, action) ->
             Row(
@@ -625,6 +636,8 @@ private fun MainTabContentShell(
     onOpenPrivate: () -> Unit,
     onOpenRecycleBin: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenApiKeys: () -> Unit,
+    onOpenAiPrivacy: () -> Unit,
     onOpenCreateCollection: () -> Unit,
     onAssignSelectedToCollection: (List<String>) -> Unit,
     onRequestSiPermission: () -> Unit,
@@ -636,12 +649,14 @@ private fun MainTabContentShell(
     val allListState = rememberLazyListState()
     val colListState = rememberLazyListState()
     val askListState = rememberLazyListState()
+    val settingsListState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
     val activeListState: LazyListState = when (state.selectedTab) {
         MainTab.ALL -> allListState
         MainTab.COLLECTIONS -> colListState
         MainTab.ASK_AI -> askListState
+        MainTab.SETTINGS -> settingsListState
     }
 
     val filteredItems = remember(state.items, state.selectedTypeFilter, state.selectedSourceAppFilter) {
@@ -690,12 +705,15 @@ private fun MainTabContentShell(
             MainTab.ALL -> if (state.selectionMode) "${state.selectedIds.size} selected" else "My Collection"
             MainTab.COLLECTIONS -> "Collections"
             MainTab.ASK_AI -> "Ask AI"
+            MainTab.SETTINGS -> "Settings"
         }
         val heroSubtitle = when (state.selectedTab) {
             MainTab.ALL -> if (state.items.isEmpty()) null else "${state.items.size} items"
             MainTab.COLLECTIONS -> if (state.collections.isEmpty()) null else "${state.collections.size} collections"
             MainTab.ASK_AI -> null
+            MainTab.SETTINGS -> null
         }
+        val showTopActions = state.selectedTab != MainTab.SETTINGS
 
         LazyColumn(
             state = activeListState,
@@ -734,22 +752,24 @@ private fun MainTabContentShell(
                                 Text(heroSubtitle, style = OneUi.type.heroSubtitle, color = c.onSurfaceVariant)
                             }
                         }
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .height(OneUiDimens.ToolbarHeight)
-                                .padding(end = 2.dp)
-                                .graphicsLayer { alpha = 1f - collapse },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            topActions.forEach { a ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(OneUiDimens.ActionSlot)
-                                        .recoilClickable(RecoilKind.Button, CircleShape, onClick = a.onClick),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(a.icon, a.label, tint = c.onSurface, modifier = Modifier.size(OneUiDimens.IconSize))
+                        if (showTopActions) {
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .height(OneUiDimens.ToolbarHeight)
+                                    .padding(end = 2.dp)
+                                    .graphicsLayer { alpha = 1f - collapse },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                topActions.forEach { a ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(OneUiDimens.ActionSlot)
+                                            .recoilClickable(RecoilKind.Button, CircleShape, onClick = a.onClick),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(a.icon, a.label, tint = c.onSurface, modifier = Modifier.size(OneUiDimens.IconSize))
+                                    }
                                 }
                             }
                         }
@@ -1111,6 +1131,29 @@ private fun MainTabContentShell(
                                         color = if (msg.isUser) Color(0xFFFCFCFF) else c.onSurface,
                                     )
                                 }
+                                if (!msg.isUser && msg.privacyBadge.isNotBlank()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.padding(start = 6.dp),
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(
+                                                if (msg.isPrivateOnDevice) R.drawable.oui_ic_category_security_privacy
+                                                else R.drawable.oui_tw_ic_ai_assistant,
+                                            ),
+                                            contentDescription = null,
+                                            tint = if (msg.isPrivateOnDevice) c.positive else c.onSurfaceTertiary,
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                        Text(
+                                            text = msg.privacyBadge,
+                                            style = OneUi.type.caption,
+                                            color = if (msg.isPrivateOnDevice) c.positive else c.onSurfaceTertiary,
+                                        )
+                                    }
+                                }
                                 if (msg.citedItemIds.isNotEmpty()) {
                                     Spacer(Modifier.height(6.dp))
                                     Row(
@@ -1140,6 +1183,17 @@ private fun MainTabContentShell(
                                 }
                             }
                         }
+                        state.pendingCloudApproval?.let { pending ->
+                            item(key = "cloud-approval-${pending.id}") {
+                                CloudApprovalCard(
+                                    pending = pending,
+                                    onToggleLocal = vm::togglePendingCloudLocalItem,
+                                    onToggleSi = vm::togglePendingCloudSiItem,
+                                    onAnswerOnDevice = vm::answerPendingOnDevice,
+                                    onSendToGemini = vm::approvePendingCloudSend,
+                                )
+                            }
+                        }
                         if (state.isAskingAi) {
                             item(key = "asking-indicator") {
                                 Row(
@@ -1156,6 +1210,21 @@ private fun MainTabContentShell(
                             }
                         }
                     }
+                }
+
+                MainTab.SETTINGS -> {
+                    settingsTabContent(
+                        state = state,
+                        onOpenKeys = onOpenApiKeys,
+                        onOpenModels = onOpenModelPicker,
+                        onOpenAiPrivacy = onOpenAiPrivacy,
+                        onRequestSiPermission = onRequestSiPermission,
+                        onOpenSystemIntelligence = vm::openSystemIntelligenceApp,
+                        onSetIncludeSiInAskAi = vm::setIncludeSiInAskAi,
+                        onSetScreenPrivacyInPrivateVault = vm::setScreenPrivacyInPrivateVault,
+                        onCheckUpdates = { vm.checkForUpdates(manual = true) },
+                        onDownloadUpdate = vm::downloadAndInstallUpdate,
+                    )
                 }
             }
         }
@@ -1179,57 +1248,52 @@ private fun MainTabContentShell(
 
         // Top-Right Glass Action Pill + Overflow Menu (Rule 3)
         val pillAlpha = if (!useExpandedHero) 1f else ((collapse - 0.7f) / 0.3f).coerceIn(0f, 1f)
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .statusBarsPadding()
-                .padding(top = OneUiDimens.TopPillTopOffset, end = OneUiDimens.TopPillEndMargin),
-        ) {
-            if (pillAlpha > 0f) {
-                OneUiTopActionPill(
-                    actions = topActions,
-                    hazeState = hazeState,
-                    modifier = Modifier.graphicsLayer { alpha = pillAlpha },
-                )
-            }
-            DropdownMenu(
-                expanded = overflowExpanded,
-                onDismissRequest = onDismissOverflow,
-                containerColor = c.surface,
-                shape = OneUiShapes.Card,
+        if (showTopActions) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = OneUiDimens.TopPillTopOffset, end = OneUiDimens.TopPillEndMargin),
             ) {
-                DropdownMenuItem(
-                    text = { Text("Select", style = OneUi.type.listPrimary, color = c.onSurface) },
-                    leadingIcon = {
-                        Icon(painterResource(R.drawable.mc_ic_check), null, tint = c.onSurface, modifier = Modifier.size(20.dp))
-                    },
-                    onClick = {
-                        onDismissOverflow()
-                        vm.selectTab(MainTab.ALL)
-                        vm.toggleSelectionMode(true)
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text("Private collection", style = OneUi.type.listPrimary, color = c.onSurface) },
-                    leadingIcon = {
-                        Icon(painterResource(R.drawable.mc_ic_lock), null, tint = MyCollectionBrand.Pink, modifier = Modifier.size(20.dp))
-                    },
-                    onClick = onOpenPrivate,
-                )
-                DropdownMenuItem(
-                    text = { Text("Recycle bin (${state.trashedItems.size})", style = OneUi.type.listPrimary, color = c.onSurface) },
-                    leadingIcon = {
-                        Icon(painterResource(R.drawable.mc_ic_trash), null, tint = c.onSurface, modifier = Modifier.size(20.dp))
-                    },
-                    onClick = onOpenRecycleBin,
-                )
-                DropdownMenuItem(
-                    text = { Text("Settings", style = OneUi.type.listPrimary, color = c.onSurface) },
-                    leadingIcon = {
-                        Icon(painterResource(R.drawable.oui_tw_ic_ab_setting_mtrl), null, tint = c.onSurface, modifier = Modifier.size(20.dp))
-                    },
-                    onClick = onOpenSettings,
-                )
+                if (pillAlpha > 0f) {
+                    OneUiTopActionPill(
+                        actions = topActions,
+                        hazeState = hazeState,
+                        modifier = Modifier.graphicsLayer { alpha = pillAlpha },
+                    )
+                }
+                DropdownMenu(
+                    expanded = overflowExpanded,
+                    onDismissRequest = onDismissOverflow,
+                    containerColor = c.surface,
+                    shape = OneUiShapes.Card,
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Select", style = OneUi.type.listPrimary, color = c.onSurface) },
+                        leadingIcon = {
+                            Icon(painterResource(R.drawable.mc_ic_check), null, tint = c.onSurface, modifier = Modifier.size(20.dp))
+                        },
+                        onClick = {
+                            onDismissOverflow()
+                            vm.selectTab(MainTab.ALL)
+                            vm.toggleSelectionMode(true)
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Private collection", style = OneUi.type.listPrimary, color = c.onSurface) },
+                        leadingIcon = {
+                            Icon(painterResource(R.drawable.mc_ic_lock), null, tint = MyCollectionBrand.Pink, modifier = Modifier.size(20.dp))
+                        },
+                        onClick = onOpenPrivate,
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Recycle bin (${state.trashedItems.size})", style = OneUi.type.listPrimary, color = c.onSurface) },
+                        leadingIcon = {
+                            Icon(painterResource(R.drawable.mc_ic_trash), null, tint = c.onSurface, modifier = Modifier.size(20.dp))
+                        },
+                        onClick = onOpenRecycleBin,
+                    )
+                }
             }
         }
 
@@ -1243,7 +1307,7 @@ private fun MainTabContentShell(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (state.selectedTab == MainTab.ASK_AI) {
-                // One-tap Model & Thinking glass pill right above the Ask composer (ChatGPT / Claude pattern)
+                // One-tap Model & Privacy glass pills right above the Ask composer
                 val modelLabel = com.nessuno6.mycollection.data.CollectionPreferences.MODEL_CATALOG
                     .firstOrNull { it.id == state.geminiModel }?.displayName ?: state.geminiModel
                 val lvl = state.thinkingLevels[state.geminiModel]
@@ -1253,26 +1317,55 @@ private fun MainTabContentShell(
                     modelLabel
                 }
                 Row(
-                    modifier = Modifier
-                        .height(34.dp)
-                        .oneUiGlass(hazeState, CircleShape)
-                        .recoilClickable(RecoilKind.Button, CircleShape, onClick = onOpenModelPicker)
-                        .padding(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(
-                        painter = painterResource(R.drawable.oui_tw_ic_ai_assistant),
-                        contentDescription = null,
-                        tint = c.accent,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text(
-                        text = pillText,
-                        style = OneUi.type.caption.copy(fontWeight = FontWeight.SemiBold),
-                        color = c.onSurface,
-                        maxLines = 1,
-                    )
+                    if (state.aiPrivacyMode != AiPrivacyMode.ON_DEVICE_ONLY) {
+                        Row(
+                            modifier = Modifier
+                                .height(34.dp)
+                                .oneUiGlass(hazeState, CircleShape)
+                                .recoilClickable(RecoilKind.Button, CircleShape, onClick = onOpenModelPicker)
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.oui_tw_ic_ai_assistant),
+                                contentDescription = null,
+                                tint = c.accent,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = pillText,
+                                style = OneUi.type.caption.copy(fontWeight = FontWeight.SemiBold),
+                                color = c.onSurface,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .oneUiGlass(hazeState, CircleShape)
+                            .recoilClickable(RecoilKind.Button, CircleShape, onClick = onOpenAiPrivacy)
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.oui_ic_category_security_privacy),
+                            contentDescription = "AI privacy",
+                            tint = if (state.aiPrivacyMode == AiPrivacyMode.CLOUD_SCOPED) c.onSurfaceVariant else c.positive,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = state.aiPrivacyMode.shortLabel,
+                            style = OneUi.type.caption.copy(fontWeight = FontWeight.SemiBold),
+                            color = c.onSurface,
+                            maxLines = 1,
+                        )
+                    }
                 }
                 Spacer(Modifier.height(6.dp))
 
@@ -1714,6 +1807,128 @@ private fun EmptyCollectionState(
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             BrandGradientCapsuleButton("Add", icon = painterResource(R.drawable.mc_ic_add), onClick = onCapture)
             OneUiCapsuleButton("Voice", onClick = onVoice)
+        }
+    }
+}
+
+@Composable
+private fun CloudApprovalCard(
+    pending: PendingCloudApproval,
+    onToggleLocal: (String) -> Unit,
+    onToggleSi: (String) -> Unit,
+    onAnswerOnDevice: () -> Unit,
+    onSendToGemini: () -> Unit,
+) {
+    val c = OneUi.colors
+    val selectedTotal = pending.selectedLocalIds.size + pending.selectedSiIds.size
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(OneUiShapes.Card)
+            .background(c.surface)
+            .border(1.dp, c.divider, OneUiShapes.Card)
+            .padding(16.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                painter = painterResource(R.drawable.oui_ic_category_security_privacy),
+                contentDescription = null,
+                tint = c.positive,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "Review items for Gemini",
+                style = OneUi.type.body.copy(fontWeight = FontWeight.Bold),
+                color = c.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = if (pending.redactPii) {
+                "Only checked items are shared (emails, phone numbers & IDs redacted)."
+            } else {
+                "Only checked items will be sent using your Gemini API key."
+            },
+            style = OneUi.type.caption,
+            color = c.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(10.dp))
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            pending.localItems.forEach { item ->
+                val checked = item.id in pending.selectedLocalIds
+                CloudApprovalItemRow(
+                    title = item.title,
+                    meta = item.type.label,
+                    checked = checked,
+                    onClick = { onToggleLocal(item.id) },
+                )
+            }
+            pending.siItems.forEach { si ->
+                val checked = si.id in pending.selectedSiIds
+                CloudApprovalItemRow(
+                    title = si.title.ifBlank { si.type },
+                    meta = si.type.lowercase().replaceFirstChar { it.uppercase() },
+                    checked = checked,
+                    onClick = { onToggleSi(si.id) },
+                )
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OneUiCapsuleButton(
+                text = "Keep on-device",
+                onClick = onAnswerOnDevice,
+            )
+            BrandGradientCapsuleButton(
+                text = if (selectedTotal == 0) "Ask without items" else "Send ($selectedTotal)",
+                onClick = onSendToGemini,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CloudApprovalItemRow(
+    title: String,
+    meta: String,
+    checked: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = OneUi.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(OneUiShapes.TileSmall)
+            .background(if (checked) c.accent.copy(alpha = 0.10f) else c.background)
+            .recoilClickable(RecoilKind.Button, OneUiShapes.TileSmall, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SelectionCheckBadge(selected = checked)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = OneUi.type.body.copy(fontWeight = FontWeight.Medium),
+                color = c.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = meta,
+                style = OneUi.type.caption,
+                color = c.onSurfaceVariant,
+                maxLines = 1,
+            )
         }
     }
 }
