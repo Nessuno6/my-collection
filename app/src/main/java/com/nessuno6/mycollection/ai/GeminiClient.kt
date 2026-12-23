@@ -101,7 +101,7 @@ class GeminiClient(private val context: Context) {
                     return@withContext Result.success(
                         ItemAnalysisOutcome(
                             analysis = cloudRes.getOrThrow(),
-                            engineLabel = cfg?.geminiModelDisplay?.ifBlank { "Gemini" } ?: "Gemini",
+                            engineLabel = cfg.geminiModelDisplay.ifBlank { "Gemini" },
                             isOnDevice = false,
                         ),
                     )
@@ -197,6 +197,7 @@ class GeminiClient(private val context: Context) {
             prompt = prompt,
             mediaUri = if (mediaKind == "image") mediaUri else null,
             mediaKind = if (mediaKind == "image") "image" else null,
+            preferOvernight = true,
         ).map { res ->
             val parsed = parseItemAnalysisLenient(
                 rawText = res.reply,
