@@ -18,7 +18,44 @@ data class LocalLlmResult(
     val reply: String,
     val modelName: String,
     val extractedOcr: String = "",
+    val offloaded: Boolean = false,
+    val peerName: String = "",
+    val peerVia: String = "",
 )
+
+data class PeerOffloadStatus(
+    val besInstalled: Boolean = false,
+    val pluginInstalled: Boolean = false,
+    val paired: Boolean = false,
+    val hasChargingPeer: Boolean = false,
+    val peerName: String = "",
+    val peerVia: String = "offline",
+    val peerBattery: Int = 0,
+    val peerLlmReady: Boolean = false,
+    val localCharging: Boolean = false,
+) {
+    fun summaryLabel(): String = when {
+        !besInstalled -> "Install Better Ecosystem Services to offload to another device"
+        !pluginInstalled -> "Install the Intelligence plugin in Better Ecosystem Services"
+        !paired -> "Pair a second device in Better Ecosystem Services"
+        hasChargingPeer -> {
+            val link = when (peerVia.lowercase()) {
+                "lan" -> "Wi-Fi"
+                "direct" -> "Wi-Fi Direct"
+                "internet" -> "5G / Internet relay"
+                else -> peerVia
+            }
+            val pct = if (peerBattery > 0) " · $peerBattery%" else ""
+            "Ready · ${peerName.ifBlank { "Paired device" }} (charging$pct · $link)"
+        }
+        else -> "No charging paired device connected right now — My Collection will ask you"
+    }
+}
+
+class PeerOffloadUnavailableException(
+    message: String,
+    val extractedOcr: String = "",
+) : IllegalStateException(message)
 
 data class SiAiConfig(
     val hasApiKeys: Boolean = false,
@@ -243,9 +280,40 @@ class SystemIntelligenceClient(private val context: Context) {
     suspend fun runLocalLlm(system: String, prompt: String): Result<Pair<String, String>> =
         runLocalLlmWithMedia(system = system, prompt = prompt).map { it.reply to it.modelName }
 
+    suspend fun probePeerOffloadStatus(
+        allowInternet: Boolean = true,
+        waitMs: Long = 0L,
+    ): PeerOffloadStatus = withContext(Dispatchers.IO) {
+        if (!isInstalled() || !hasRuntimePermission()) return@withContext PeerOffloadStatus()
+        runCatching {
+            val extras = Bundle().apply {
+                putBoolean("allow_internet", allowInternet)
+                putLong("wait_ms", waitMs)
+            }
+            val b = context.contentResolver.call(
+                Uri.parse("content://$AUTHORITY"),
+                METHOD_PEER_OFFLOAD_STATUS,
+                null,
+                extras,
+            ) ?: return@withContext PeerOffloadStatus()
+            PeerOffloadStatus(
+                besInstalled = b.getBoolean("bes_installed", false),
+                pluginInstalled = b.getBoolean("plugin_installed", false),
+                paired = b.getBoolean("paired", false),
+                hasChargingPeer = b.getBoolean("has_charging_peer", false),
+                peerName = b.getString("peer_name").orEmpty(),
+                peerVia = b.getString("peer_via").orEmpty().ifBlank { "offline" },
+                peerBattery = b.getInt("peer_battery", 0),
+                peerLlmReady = b.getBoolean("peer_llm_ready", false),
+                localCharging = b.getBoolean("local_charging", false),
+            )
+        }.getOrDefault(PeerOffloadStatus())
+    }
+
     /**
      * Runs an on-device prompt (with optional image URI for on-device OCR + multimodal AICore)
-     * through System Intelligence's local LLM.
+     * through System Intelligence's local LLM, or offloads the OCR text to a charging paired device
+     * via Better Ecosystem Services when [preferPeerOffload] is true.
      */
     suspend fun runLocalLlmWithMedia(
         system: String,
@@ -253,6 +321,9 @@ class SystemIntelligenceClient(private val context: Context) {
         mediaUri: Uri? = null,
         mediaKind: String? = null,
         preferOvernight: Boolean = false,
+        preferPeerOffload: Boolean = false,
+        allowLocalFallback: Boolean = true,
+        allowInternetOffload: Boolean = true,
     ): Result<LocalLlmResult> = withContext(Dispatchers.IO) {
         if (!isInstalled()) return@withContext Result.failure(IllegalStateException("System Intelligence is not installed"))
         if (!hasRuntimePermission()) return@withContext Result.failure(SecurityException("Permission required"))
@@ -266,6 +337,9 @@ class SystemIntelligenceClient(private val context: Context) {
                 putString("system", system)
                 putString("prompt", prompt)
                 putBoolean("prefer_overnight", preferOvernight)
+                putBoolean("prefer_peer_offload", preferPeerOffload)
+                putBoolean("allow_local_fallback", allowLocalFallback)
+                putBoolean("allow_internet_offload", allowInternetOffload)
                 if (mediaUri != null) putString("media_uri", mediaUri.toString())
                 if (!mediaKind.isNullOrBlank()) putString("media_kind", mediaKind)
             }
@@ -276,14 +350,28 @@ class SystemIntelligenceClient(private val context: Context) {
                 extras,
             ) ?: throw IllegalStateException("No response from on-device model")
             val ok = bundle.getBoolean("ok", false)
+            val noPeer = bundle.getBoolean("no_peer", false)
             val reply = bundle.getString("reply").orEmpty().trim()
             val modelName = bundle.getString("model_name").orEmpty().ifBlank { "On-device" }
             val extractedOcr = bundle.getString("extracted_ocr").orEmpty().trim()
+            val offloaded = bundle.getBoolean("offloaded", false)
+            val peerName = bundle.getString("peer_name").orEmpty()
+            val peerVia = bundle.getString("peer_via").orEmpty()
             if (!ok || reply.isBlank()) {
                 val err = bundle.getString("error").orEmpty().ifBlank { "On-device model unavailable" }
+                if (preferPeerOffload && !allowLocalFallback && noPeer) {
+                    throw PeerOffloadUnavailableException(err, extractedOcr)
+                }
                 throw IllegalStateException(err)
             }
-            LocalLlmResult(reply = reply, modelName = modelName, extractedOcr = extractedOcr)
+            LocalLlmResult(
+                reply = reply,
+                modelName = modelName,
+                extractedOcr = extractedOcr,
+                offloaded = offloaded,
+                peerName = peerName,
+                peerVia = peerVia,
+            )
         }
     }
 
@@ -421,6 +509,7 @@ class SystemIntelligenceClient(private val context: Context) {
             "com.nessuno6.systemintelligence.permission.ACCESS_INDEXED_FILES"
         const val METHOD_LOCAL_LLM_STATUS = "local_llm_status"
         const val METHOD_RUN_LOCAL_LLM = "run_local_llm"
+        const val METHOD_PEER_OFFLOAD_STATUS = "peer_offload_status"
         const val METHOD_PROPOSE_ACTIONS = "propose_actions"
         const val METHOD_MARK_PROPOSAL_COMPLETED = "mark_proposal_completed"
         const val METHOD_AI_CONFIG_STATUS = "ai_config_status"

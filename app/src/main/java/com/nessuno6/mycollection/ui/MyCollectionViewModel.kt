@@ -22,6 +22,8 @@ import com.nessuno6.mycollection.data.SiConnectionStatus
 import com.nessuno6.mycollection.data.SiIndexedItem
 import com.nessuno6.mycollection.data.SiStats
 import com.nessuno6.mycollection.data.SmartCollection
+import com.nessuno6.mycollection.si.PeerOffloadStatus
+import com.nessuno6.mycollection.si.PeerOffloadUnavailableException
 import com.nessuno6.mycollection.si.SiAiConfig
 import com.nessuno6.mycollection.si.SystemIntelligenceClient
 import com.nessuno6.mycollection.updater.GitHubUpdater
@@ -50,6 +52,13 @@ enum class SubPage {
     PRIVATE_VAULT,
     RECYCLE_BIN,
     COLLECTION_DETAIL,
+}
+
+enum class OffloadFallbackChoice {
+    USE_API_KEY,
+    QUEUE_OVERNIGHT,
+    RUN_ON_THIS_PHONE,
+    RETRY_OTHER_DEVICE,
 }
 
 data class MyCollectionUiState(
@@ -84,6 +93,8 @@ data class MyCollectionUiState(
     val siLocalLlmReady: Boolean = false,
     val siLocalLlmName: String = "",
     val siAiConfig: SiAiConfig? = null,
+    val peerOffloadStatus: PeerOffloadStatus? = null,
+    val offloadChoiceItemIds: List<String> = emptyList(),
     // App Settings
     val captureAnalysisMode: CaptureAnalysisMode = CaptureAnalysisMode.IMMEDIATE_ON_DEVICE,
     val autoAnalyzeOnCapture: Boolean = true,
@@ -226,6 +237,11 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
             } else {
                 false to ""
             }
+            val peerStatus = if (status == SiConnectionStatus.CONNECTED) {
+                siClient.probePeerOffloadStatus(allowInternet = true, waitMs = 0L)
+            } else {
+                null
+            }
             _state.update {
                 it.copy(
                     siStatus = status,
@@ -233,7 +249,70 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                     siLocalLlmReady = llmReady,
                     siLocalLlmName = llmName,
                     siAiConfig = aiConfig,
+                    peerOffloadStatus = peerStatus,
                 )
+            }
+        }
+    }
+
+    fun refreshPeerOffloadStatus(waitMs: Long = 1_500L) {
+        viewModelScope.launch {
+            if (_state.value.siStatus != SiConnectionStatus.CONNECTED) return@launch
+            val peerStatus = siClient.probePeerOffloadStatus(allowInternet = true, waitMs = waitMs)
+            _state.update { it.copy(peerOffloadStatus = peerStatus) }
+        }
+    }
+
+    fun openOffloadChoiceFor(itemIds: List<String>) {
+        val clean = itemIds.filter { it.isNotBlank() }.distinct()
+        if (clean.isEmpty()) return
+        _state.update { it.copy(offloadChoiceItemIds = clean) }
+        refreshPeerOffloadStatus(waitMs = 1_500L)
+    }
+
+    fun dismissOffloadChoice() {
+        _state.update { it.copy(offloadChoiceItemIds = emptyList()) }
+    }
+
+    fun resolveOffloadChoice(itemIds: List<String>, choice: OffloadFallbackChoice) {
+        val ids = itemIds.filter { it.isNotBlank() }.distinct()
+        _state.update { it.copy(offloadChoiceItemIds = emptyList()) }
+        if (ids.isEmpty()) return
+        when (choice) {
+            OffloadFallbackChoice.USE_API_KEY -> {
+                ids.forEach { id ->
+                    analyzeItemWithGemini(id, quiet = ids.size > 1, engineOverride = AnalysisEnginePreference.CLOUD_PREFERRED)
+                }
+                if (ids.size > 1) showToast("Analyzing ${ids.size} items with Gemini API key…")
+            }
+            OffloadFallbackChoice.QUEUE_OVERNIGHT -> {
+                viewModelScope.launch {
+                    withContext(Dispatchers.IO) {
+                        val now = System.currentTimeMillis()
+                        ids.forEach { id ->
+                            db.getItemById(id)?.let { item ->
+                                db.upsertItem(item.copy(aiStatus = AiStatus.PENDING, updatedAtMs = now))
+                            }
+                        }
+                    }
+                    OvernightAnalysisScheduler.enqueuePendingOvernightBatch(ctx)
+                    refreshAll()
+                    showToast(
+                        if (ids.size == 1) "Queued for overnight analysis"
+                        else "Queued ${ids.size} items for overnight analysis",
+                    )
+                }
+            }
+            OffloadFallbackChoice.RUN_ON_THIS_PHONE -> {
+                ids.forEach { id ->
+                    analyzeItemWithGemini(id, quiet = ids.size > 1, engineOverride = AnalysisEnginePreference.ON_DEVICE_ONLY)
+                }
+                if (ids.size > 1) showToast("Analyzing ${ids.size} items on this phone…")
+            }
+            OffloadFallbackChoice.RETRY_OTHER_DEVICE -> {
+                ids.forEach { id ->
+                    analyzeItemWithGemini(id, quiet = ids.size > 1, engineOverride = AnalysisEnginePreference.PEER_OFFLOAD_ONLY)
+                }
             }
         }
     }
@@ -469,7 +548,11 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
 
     // ─── Gemini AI Analysis & Collection Summarization ───────────────────────────
 
-    fun analyzeItemWithGemini(itemId: String, quiet: Boolean = false) {
+    fun analyzeItemWithGemini(
+        itemId: String,
+        quiet: Boolean = false,
+        engineOverride: AnalysisEnginePreference? = null,
+    ) {
         viewModelScope.launch {
             if (!gemini.canAnalyze()) {
                 if (!quiet) showToast("Connect System Intelligence or enable a model in Settings first")
@@ -477,7 +560,10 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
             }
             val item = withContext(Dispatchers.IO) { db.getItemById(itemId) } ?: return@launch
             _state.update { it.copy(analyzingItemIds = it.analyzingItemIds + itemId) }
-            val result = gemini.analyzeItem(item)
+            val result = gemini.analyzeItem(
+                item = item,
+                enginePreference = engineOverride ?: AnalysisEnginePreference.AUTO,
+            )
             result.fold(
                 onSuccess = { outcome ->
                     val analysis = outcome.analysis
@@ -528,11 +614,32 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                     }
                 },
                 onFailure = { err ->
-                    withContext(Dispatchers.IO) {
-                        db.upsertItem(item.copy(aiStatus = AiStatus.FAILED, updatedAtMs = System.currentTimeMillis()))
+                    if (err is PeerOffloadUnavailableException) {
+                        withContext(Dispatchers.IO) {
+                            val mergedBody = if (err.extractedOcr.isNotBlank() && item.bodyText.isBlank()) {
+                                err.extractedOcr
+                            } else {
+                                item.bodyText
+                            }
+                            db.upsertItem(
+                                item.copy(
+                                    bodyText = mergedBody,
+                                    aiStatus = AiStatus.NEEDS_CHOICE,
+                                    updatedAtMs = System.currentTimeMillis(),
+                                ),
+                            )
+                        }
+                        refreshAll()
+                        _state.update { s ->
+                            s.copy(offloadChoiceItemIds = (s.offloadChoiceItemIds + itemId).distinct())
+                        }
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            db.upsertItem(item.copy(aiStatus = AiStatus.FAILED, updatedAtMs = System.currentTimeMillis()))
+                        }
+                        refreshAll()
+                        if (!quiet) showToast(err.message ?: "Analysis failed")
                     }
-                    refreshAll()
-                    if (!quiet) showToast(err.message ?: "Analysis failed")
                 },
             )
             _state.update { it.copy(analyzingItemIds = it.analyzingItemIds - itemId) }
@@ -1015,6 +1122,8 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
         }
         if (mode == CaptureAnalysisMode.OVERNIGHT) {
             OvernightAnalysisScheduler.enqueuePendingOvernightBatch(ctx)
+        } else if (mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD) {
+            refreshPeerOffloadStatus(waitMs = 1_500L)
         }
     }
 

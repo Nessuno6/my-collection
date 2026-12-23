@@ -110,6 +110,12 @@ enum class CaptureAnalysisMode(
         shortLabel = "On-device",
         summary = "Analyze captures immediately on this device (Qwen 3.5 / AICore)",
     ),
+    IMMEDIATE_PEER_OFFLOAD(
+        key = "IMMEDIATE_PEER_OFFLOAD",
+        label = "Right away (Other device)",
+        shortLabel = "Other device",
+        summary = "Offload AI to a charging paired device over Wi-Fi or 5G; asks in My Collection if none is connected",
+    ),
     IMMEDIATE_API(
         key = "IMMEDIATE_API",
         label = "Right away (API key)",

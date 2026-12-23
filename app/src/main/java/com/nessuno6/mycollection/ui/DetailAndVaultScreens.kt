@@ -91,6 +91,7 @@ fun ItemDetailPane(
     showBackButton: Boolean,
     onBack: () -> Unit,
     onAnalyzeWithGemini: () -> Unit,
+    onOpenOffloadChoice: () -> Unit = {},
     onToggleFavorite: () -> Unit,
     onMoveToCollection: () -> Unit,
     onTogglePrivate: () -> Unit,
@@ -367,6 +368,18 @@ fun ItemDetailPane(
                         text = item.aiSummary,
                         style = OneUi.type.body,
                         color = c.onSurface,
+                    )
+                } else if (item.aiStatus == com.nessuno6.mycollection.data.AiStatus.NEEDS_CHOICE && !isAnalyzing) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "No charging paired device was connected to offload this analysis.",
+                        style = OneUi.type.listSecondary,
+                        color = c.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    BrandGradientCapsuleButton(
+                        text = "Choose how to analyze",
+                        onClick = onOpenOffloadChoice,
                     )
                 }
 

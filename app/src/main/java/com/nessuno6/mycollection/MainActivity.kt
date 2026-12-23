@@ -26,6 +26,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nessuno6.mycollection.capture.CaptureHelper
+import com.nessuno6.mycollection.capture.ShortcutAnalyzeWorker
 import com.nessuno6.mycollection.oneui.OneUiTheme
 import com.nessuno6.mycollection.si.SystemIntelligenceClient
 import com.nessuno6.mycollection.ui.CaptureModalMode
@@ -206,6 +207,14 @@ class MainActivity : FragmentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        val choiceItemId = intent.getStringExtra(ShortcutAnalyzeWorker.EXTRA_OFFLOAD_CHOICE_ITEM_ID).orEmpty()
+        if (choiceItemId.isNotBlank()) {
+            intent.removeExtra(ShortcutAnalyzeWorker.EXTRA_OFFLOAD_CHOICE_ITEM_ID)
+            vm.refreshAll()
+            vm.selectItem(choiceItemId)
+            vm.openOffloadChoiceFor(listOf(choiceItemId))
+            return
+        }
         val sourcePkg = referrer?.host.orEmpty()
         val sourceApp = CaptureHelper.resolveAppName(this, sourcePkg)
 

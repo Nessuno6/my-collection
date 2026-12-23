@@ -21,6 +21,7 @@ enum class AiStatus(val key: String) {
     PENDING("PENDING"),
     ANALYZED("ANALYZED"),
     LOCAL_ONLY("LOCAL_ONLY"),
+    NEEDS_CHOICE("NEEDS_CHOICE"),
     FAILED("FAILED"),
     ;
 

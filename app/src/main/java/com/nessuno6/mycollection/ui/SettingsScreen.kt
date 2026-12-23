@@ -108,6 +108,16 @@ fun LazyListScope.settingsTabContent(
                             )
                         }
                     }
+                    if (mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD) {
+                        val peerStatus = state.peerOffloadStatus
+                        val statusColor = if (peerStatus?.hasChargingPeer == true) OneUi.colors.positive else OneUi.colors.onSurfaceVariant
+                        Text(
+                            text = peerStatus?.summaryLabel() ?: "Checking paired charging devices…",
+                            style = OneUi.type.listSecondary,
+                            color = statusColor,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                        )
+                    }
                     HorizontalDivider(
                         modifier = Modifier.padding(horizontal = 16.dp),
                         thickness = 0.5.dp,

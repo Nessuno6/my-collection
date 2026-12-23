@@ -53,6 +53,7 @@ data class GeminiAskResponse(
 enum class AnalysisEnginePreference {
     AUTO,
     ON_DEVICE_ONLY,
+    PEER_OFFLOAD_ONLY,
     CLOUD_PREFERRED,
 }
 
@@ -101,10 +102,21 @@ class GeminiClient(private val context: Context) {
             val resolvedPref = when (enginePreference) {
                 AnalysisEnginePreference.AUTO -> when (CollectionPreferences(context).captureAnalysisMode) {
                     CaptureAnalysisMode.IMMEDIATE_ON_DEVICE -> AnalysisEnginePreference.ON_DEVICE_ONLY
+                    CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD -> AnalysisEnginePreference.PEER_OFFLOAD_ONLY
                     CaptureAnalysisMode.IMMEDIATE_API -> AnalysisEnginePreference.CLOUD_PREFERRED
                     CaptureAnalysisMode.OVERNIGHT -> AnalysisEnginePreference.CLOUD_PREFERRED
                 }
                 else -> enginePreference
+            }
+
+            if (resolvedPref == AnalysisEnginePreference.PEER_OFFLOAD_ONLY) {
+                return@withContext analyzeItemOnDevice(
+                    item = item,
+                    mediaUri = mediaUri,
+                    mediaKind = mediaKind,
+                    preferPeerOffload = true,
+                    allowLocalFallback = false,
+                )
             }
 
             val cfg = siClient.fetchAiConfig()
@@ -196,6 +208,8 @@ class GeminiClient(private val context: Context) {
         item: CollectionItem,
         mediaUri: Uri?,
         mediaKind: String?,
+        preferPeerOffload: Boolean = false,
+        allowLocalFallback: Boolean = true,
     ): Result<ItemAnalysisOutcome> {
         val systemInstruction = """
             Analyze a saved mobile screenshot or note. Return ONLY valid JSON.
@@ -222,6 +236,9 @@ class GeminiClient(private val context: Context) {
             mediaUri = if (mediaKind == "image") mediaUri else null,
             mediaKind = if (mediaKind == "image") "image" else null,
             preferOvernight = true,
+            preferPeerOffload = preferPeerOffload,
+            allowLocalFallback = allowLocalFallback,
+            allowInternetOffload = true,
         ).map { res ->
             val parsed = parseItemAnalysisLenient(
                 rawText = res.reply,

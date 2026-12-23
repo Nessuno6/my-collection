@@ -29,6 +29,7 @@ import com.nessuno6.mycollection.data.CollectionDatabase
 import com.nessuno6.mycollection.data.CollectionItem
 import com.nessuno6.mycollection.data.CollectionPreferences
 import com.nessuno6.mycollection.data.ItemType
+import com.nessuno6.mycollection.si.PeerOffloadUnavailableException
 import com.nessuno6.mycollection.si.SystemIntelligenceClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -99,6 +100,7 @@ class ShortcutCaptureReceiver : BroadcastReceiver() {
                     val toastText = when {
                         !canRunAi -> "Saved (connect System Intelligence to analyze)"
                         mode == CaptureAnalysisMode.OVERNIGHT -> "Saved · will analyze overnight"
+                        mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD -> "Saved · offloading to charging device"
                         else -> "Saved to My Collection"
                     }
                     CoroutineScope(Dispatchers.Main).launch {
@@ -133,6 +135,7 @@ class ShortcutAnalyzeWorker(
         val mode = CaptureAnalysisMode.fromKey(inputData.getString(KEY_MODE))
         val enginePref = when (mode) {
             CaptureAnalysisMode.IMMEDIATE_ON_DEVICE -> AnalysisEnginePreference.ON_DEVICE_ONLY
+            CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD -> AnalysisEnginePreference.PEER_OFFLOAD_ONLY
             CaptureAnalysisMode.IMMEDIATE_API -> AnalysisEnginePreference.CLOUD_PREFERRED
             CaptureAnalysisMode.OVERNIGHT -> AnalysisEnginePreference.ON_DEVICE_ONLY
         }
@@ -167,7 +170,12 @@ class ShortcutAnalyzeWorker(
                     updatedAtMs = System.currentTimeMillis(),
                 )
                 db.upsertItem(updated)
-                postSavedNotification(applicationContext, finalTitle, updated.aiSummary)
+                val notifTitle = if (mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD && outcome.engineLabel.isNotBlank()) {
+                    "$finalTitle · ${outcome.engineLabel}"
+                } else {
+                    finalTitle
+                }
+                postSavedNotification(applicationContext, notifTitle, updated.aiSummary)
                 val proposalText = listOf(finalTitle, updated.aiSummary, mergedBody)
                     .filter { it.isNotBlank() }
                     .joinToString("\n")
@@ -177,8 +185,24 @@ class ShortcutAnalyzeWorker(
                     }
                 }
             },
-            onFailure = {
-                db.upsertItem(item.copy(aiStatus = AiStatus.FAILED, updatedAtMs = System.currentTimeMillis()))
+            onFailure = { err ->
+                if (err is PeerOffloadUnavailableException) {
+                    val mergedBody = if (err.extractedOcr.isNotBlank() && item.bodyText.isBlank()) {
+                        err.extractedOcr
+                    } else {
+                        item.bodyText
+                    }
+                    db.upsertItem(
+                        item.copy(
+                            bodyText = mergedBody,
+                            aiStatus = AiStatus.NEEDS_CHOICE,
+                            updatedAtMs = System.currentTimeMillis(),
+                        ),
+                    )
+                    postOffloadChoiceNotification(applicationContext, item.id, item.title)
+                } else {
+                    db.upsertItem(item.copy(aiStatus = AiStatus.FAILED, updatedAtMs = System.currentTimeMillis()))
+                }
             },
         )
         return Result.success()
@@ -215,10 +239,44 @@ class ShortcutAnalyzeWorker(
         NotificationManagerCompat.from(context).notify(NOTIF_ID_CAPTURE, notif)
     }
 
+    private fun postOffloadChoiceNotification(context: Context, itemId: String, title: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_CAPTURES, "Saved captures", NotificationManager.IMPORTANCE_DEFAULT),
+            )
+        }
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OFFLOAD_CHOICE_ITEM_ID, itemId)
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            2002,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notif = NotificationCompat.Builder(context, CHANNEL_CAPTURES)
+            .setSmallIcon(R.drawable.ic_launcher_mc_notif)
+            .setContentTitle("No charging device to offload")
+            .setContentText("Tap to choose how to analyze \"$title\" in My Collection")
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .build()
+        NotificationManagerCompat.from(context).notify(NOTIF_ID_OFFLOAD_CHOICE, notif)
+    }
+
     companion object {
         const val KEY_ITEM_ID = "item_id"
         const val KEY_MODE = "analysis_mode"
+        const val EXTRA_OFFLOAD_CHOICE_ITEM_ID = "extra_offload_choice_item_id"
         private const val CHANNEL_CAPTURES = "my_collection_captures"
         private const val NOTIF_ID_CAPTURE = 4310
+        private const val NOTIF_ID_OFFLOAD_CHOICE = 4311
     }
 }

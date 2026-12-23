@@ -219,6 +219,7 @@ fun MyCollectionRoot(
                     showBackButton = true,
                     onBack = { vm.selectItem(null) },
                     onAnalyzeWithGemini = { vm.analyzeItemWithGemini(selectedDetailItem.id) },
+                    onOpenOffloadChoice = { vm.openOffloadChoiceFor(listOf(selectedDetailItem.id)) },
                     onToggleFavorite = { vm.toggleFavorite(selectedDetailItem.id) },
                     onMoveToCollection = { assignCollectionTargetIds = listOf(selectedDetailItem.id) },
                     onTogglePrivate = { vm.setItemsPrivate(listOf(selectedDetailItem.id), !selectedDetailItem.isPrivate) },
@@ -345,6 +346,7 @@ fun MyCollectionRoot(
                                 showBackButton = true,
                                 onBack = { vm.selectItem(null) },
                                 onAnalyzeWithGemini = { vm.analyzeItemWithGemini(selectedDetailItem.id) },
+                                onOpenOffloadChoice = { vm.openOffloadChoiceFor(listOf(selectedDetailItem.id)) },
                                 onToggleFavorite = { vm.toggleFavorite(selectedDetailItem.id) },
                                 onMoveToCollection = { assignCollectionTargetIds = listOf(selectedDetailItem.id) },
                                 onTogglePrivate = { vm.setItemsPrivate(listOf(selectedDetailItem.id), !selectedDetailItem.isPrivate) },
@@ -465,6 +467,83 @@ fun MyCollectionRoot(
                     onClick = {
                         contextMenuItem = null
                         vm.moveItemsToTrash(listOf(item.id))
+                    },
+                )
+            }
+        }
+    }
+
+    if (state.offloadChoiceItemIds.isNotEmpty()) {
+        val ids = state.offloadChoiceItemIds
+        val firstItem = ids.firstOrNull()?.let { allKnownItems[it] }
+        val targetLabel = if (ids.size == 1) {
+            firstItem?.title?.take(42)?.ifBlank { "this screenshot" } ?: "this item"
+        } else {
+            "${ids.size} saved items"
+        }
+        val hasApiKey = state.siAiConfig?.hasApiKeys == true
+        val peerStatus = state.peerOffloadStatus
+        OneUiModalPanel(
+            onDismiss = vm::dismissOffloadChoice,
+            title = "No charging device connected",
+        ) {
+            Text(
+                text = "Choose how to analyze $targetLabel without slowing down your phone:",
+                style = OneUi.type.listSecondary,
+                color = c.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+            )
+            if (peerStatus != null && peerStatus.hasChargingPeer) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = peerStatus.summaryLabel(),
+                    style = OneUi.type.caption,
+                    color = c.positive,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            com.nessuno6.mycollection.oneui.OneUiCardGroup {
+                if (hasApiKey) {
+                    com.nessuno6.mycollection.oneui.OneUiListRow(
+                        title = "Use Gemini API key",
+                        summary = "Fast cloud analysis · zero phone memory load",
+                        leadingIcon = painterResource(R.drawable.oui_tw_ic_ai_assistant),
+                        showDivider = true,
+                        onClick = {
+                            vm.resolveOffloadChoice(ids, OffloadFallbackChoice.USE_API_KEY)
+                        },
+                    )
+                }
+                com.nessuno6.mycollection.oneui.OneUiListRow(
+                    title = "Analyze during the night",
+                    summary = "Queue for overnight on-device analysis while charging",
+                    leadingIcon = painterResource(R.drawable.mc_ic_calendar),
+                    showDivider = true,
+                    onClick = {
+                        vm.resolveOffloadChoice(ids, OffloadFallbackChoice.QUEUE_OVERNIGHT)
+                    },
+                )
+                com.nessuno6.mycollection.oneui.OneUiListRow(
+                    title = "Analyze on this phone now",
+                    summary = "Run Qwen 3.5 / AICore locally on this phone",
+                    leadingIcon = painterResource(R.drawable.mc_ic_all_grid),
+                    showDivider = true,
+                    onClick = {
+                        vm.resolveOffloadChoice(ids, OffloadFallbackChoice.RUN_ON_THIS_PHONE)
+                    },
+                )
+                com.nessuno6.mycollection.oneui.OneUiListRow(
+                    title = "Retry other device",
+                    summary = if (peerStatus?.hasChargingPeer == true) {
+                        "Send now to ${peerStatus.peerName}"
+                    } else {
+                        "Check again for a charging paired device (Wi-Fi or 5G)"
+                    },
+                    leadingIcon = painterResource(R.drawable.mc_ic_share),
+                    showDivider = false,
+                    onClick = {
+                        vm.resolveOffloadChoice(ids, OffloadFallbackChoice.RETRY_OTHER_DEVICE)
                     },
                 )
             }
@@ -763,6 +842,45 @@ private fun MainTabContentShell(
                                     )
                                 }
                                 OneUiTextButton("Update") { onOpenSettings() }
+                            }
+                        }
+                    }
+
+                    // Banner for captures waiting on a choice because no charging peer was connected
+                    val waitingOffloadChoice = state.items.filter { it.aiStatus == AiStatus.NEEDS_CHOICE }
+                    if (waitingOffloadChoice.isNotEmpty()) {
+                        item(key = "offload-choice-banner") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(OneUiShapes.Card)
+                                    .background(c.surface)
+                                    .border(1.dp, MyCollectionBrand.GradientBrush, OneUiShapes.Card)
+                                    .padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (waitingOffloadChoice.size == 1) {
+                                            "1 capture waiting for analysis"
+                                        } else {
+                                            "${waitingOffloadChoice.size} captures waiting for analysis"
+                                        },
+                                        style = OneUi.type.body.copy(fontWeight = FontWeight.Bold),
+                                        color = c.onSurface,
+                                    )
+                                    Text(
+                                        text = "No charging paired device was connected to offload",
+                                        style = OneUi.type.listSecondary,
+                                        color = c.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                OneUiTextButton("Choose") {
+                                    vm.openOffloadChoiceFor(waitingOffloadChoice.map { it.id })
+                                }
                             }
                         }
                     }
