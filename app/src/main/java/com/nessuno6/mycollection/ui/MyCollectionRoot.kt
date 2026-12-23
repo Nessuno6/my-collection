@@ -122,7 +122,6 @@ fun MyCollectionRoot(
     var showCreateCollectionModal by rememberSaveable { mutableStateOf(false) }
     var assignCollectionTargetIds by remember { mutableStateOf<List<String>?>(null) }
     var contextMenuItem by remember { mutableStateOf<CollectionItem?>(null) }
-    var showModelPickerFromAsk by rememberSaveable { mutableStateOf(false) }
     var overflowExpanded by remember { mutableStateOf(false) }
     val androidContext = LocalContext.current
 
@@ -169,33 +168,8 @@ fun MyCollectionRoot(
             else -> 2
         }
 
-        // Full-screen subpages (API keys, AI privacy, Private Vault, Recycle Bin, Collection Detail, or compact Item Detail)
+        // Full-screen subpages (Private Vault, Recycle Bin, Collection Detail, or compact Item Detail)
         when {
-            state.subPage == SubPage.API_KEYS -> {
-                ApiKeysScreen(
-                    state = state,
-                    onBack = { vm.closeSubPage() },
-                    onAddGeminiKey = vm::addGeminiApiKey,
-                    onToggleGeminiKey = vm::toggleGeminiApiKey,
-                    onTestGeminiKey = vm::testGeminiApiKey,
-                    onDeleteGeminiKey = vm::deleteGeminiApiKey,
-                )
-            }
-
-            state.subPage == SubPage.AI_PRIVACY -> {
-                AiPrivacyScreen(
-                    state = state,
-                    onBack = { vm.closeSubPage() },
-                    onSetPrivacyMode = vm::setAiPrivacyMode,
-                    onSetAllowCollectionInCloud = vm::setAllowCollectionItemsInCloud,
-                    onSetAllowCalendarInCloud = vm::setAllowCalendarInCloud,
-                    onSetAllowNotifContactsInCloud = vm::setAllowNotificationsContactsInCloud,
-                    onSetAllowPhotosFilesInCloud = vm::setAllowPhotosFilesInCloud,
-                    onSetRedactPii = vm::setRedactPiiBeforeCloud,
-                    onSetConfirmBeforeSend = vm::setConfirmBeforeCloudSend,
-                )
-            }
-
             state.subPage == SubPage.PRIVATE_VAULT && (selectedDetailItem == null || isExpandedPane) -> {
                 PrivateCollectionScreen(
                     unlocked = state.privateVaultUnlocked,
@@ -343,13 +317,11 @@ fun MyCollectionRoot(
                                 overflowExpanded = false
                                 vm.selectTab(MainTab.SETTINGS)
                             },
-                            onOpenApiKeys = { vm.openSubPage(SubPage.API_KEYS) },
-                            onOpenAiPrivacy = { vm.openSubPage(SubPage.AI_PRIVACY) },
+                            onOpenSiAiSettings = { section -> vm.openSystemIntelligenceAiSettings(section) },
                             onOpenCreateCollection = { showCreateCollectionModal = true },
                             onAssignSelectedToCollection = { ids -> assignCollectionTargetIds = ids },
                             onRequestSiPermission = onRequestSiPermission,
                             onLongPressItem = { item -> contextMenuItem = item },
-                            onOpenModelPicker = { showModelPickerFromAsk = true },
                         )
                     }
 
@@ -431,19 +403,6 @@ fun MyCollectionRoot(
             onSelectCollection = { colId -> vm.assignItemsToCollection(ids, colId) },
             onCreateNew = { showCreateCollectionModal = true },
             onDismiss = { assignCollectionTargetIds = null },
-        )
-    }
-
-    if (showModelPickerFromAsk) {
-        ModelSelectorSheet(
-            selectedModelId = state.geminiModel,
-            thinkingLevels = state.thinkingLevels,
-            availableModels = state.availableModels,
-            isLoadingModels = state.isLoadingModels,
-            onSelectModel = vm::setGeminiModel,
-            onSetThinkingLevel = vm::setThinkingLevel,
-            onRefreshModels = { vm.refreshAvailableModels(silent = false) },
-            onDismiss = { showModelPickerFromAsk = false },
         )
     }
 
@@ -636,13 +595,11 @@ private fun MainTabContentShell(
     onOpenPrivate: () -> Unit,
     onOpenRecycleBin: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenApiKeys: () -> Unit,
-    onOpenAiPrivacy: () -> Unit,
+    onOpenSiAiSettings: (String) -> Unit,
     onOpenCreateCollection: () -> Unit,
     onAssignSelectedToCollection: (List<String>) -> Unit,
     onRequestSiPermission: () -> Unit,
     onLongPressItem: (CollectionItem) -> Unit,
-    onOpenModelPicker: () -> Unit,
 ) {
     val c = OneUi.colors
     val hazeState = remember { HazeState() }
@@ -811,19 +768,19 @@ private fun MainTabContentShell(
                     }
 
                     // Compact setup prompt only when needed
-                    val needsGeminiKey = state.geminiKeys.none { it.enabled }
                     val needsSi = state.siStatus != SiConnectionStatus.CONNECTED
+                    val needsGeminiKey = !needsSi && state.siAiConfig?.hasApiKeys != true
                     if (!state.dismissedSetupBanner && (needsGeminiKey || needsSi)) {
                         item(key = "setup-suggestion") {
                             val title = when {
-                                needsGeminiKey -> "Add Gemini API key"
                                 state.siStatus == SiConnectionStatus.PERMISSION_REQUIRED -> "Connect System Intelligence"
                                 state.siStatus == SiConnectionStatus.LOCKED_IN_SI -> "Allow in System Intelligence"
-                                else -> "System Intelligence"
+                                needsSi -> "System Intelligence"
+                                else -> "Add Gemini API key in System Intelligence"
                             }
                             val cta = when {
-                                needsGeminiKey -> "Settings"
                                 state.siStatus == SiConnectionStatus.PERMISSION_REQUIRED -> "Allow"
+                                needsSi -> "Open"
                                 else -> "Open"
                             }
                             OneUiSuggestionCard(
@@ -833,9 +790,9 @@ private fun MainTabContentShell(
                                 closeIcon = painterResource(R.drawable.mc_ic_close),
                                 onCta = {
                                     when {
-                                        needsGeminiKey -> onOpenSettings()
                                         state.siStatus == SiConnectionStatus.PERMISSION_REQUIRED -> onRequestSiPermission()
-                                        else -> vm.openSystemIntelligenceApp()
+                                        needsSi -> vm.openSystemIntelligenceApp()
+                                        else -> onOpenSiAiSettings("keys")
                                     }
                                 },
                                 onDismiss = vm::dismissSetupBanner,
@@ -1215,11 +1172,9 @@ private fun MainTabContentShell(
                 MainTab.SETTINGS -> {
                     settingsTabContent(
                         state = state,
-                        onOpenKeys = onOpenApiKeys,
-                        onOpenModels = onOpenModelPicker,
-                        onOpenAiPrivacy = onOpenAiPrivacy,
                         onRequestSiPermission = onRequestSiPermission,
                         onOpenSystemIntelligence = vm::openSystemIntelligenceApp,
+                        onOpenSiAiSettings = onOpenSiAiSettings,
                         onSetIncludeSiInAskAi = vm::setIncludeSiInAskAi,
                         onSetScreenPrivacyInPrivateVault = vm::setScreenPrivacyInPrivateVault,
                         onCheckUpdates = { vm.checkForUpdates(manual = true) },
@@ -1307,25 +1262,20 @@ private fun MainTabContentShell(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (state.selectedTab == MainTab.ASK_AI) {
-                // One-tap Model & Privacy glass pills right above the Ask composer
-                val modelLabel = com.nessuno6.mycollection.data.CollectionPreferences.MODEL_CATALOG
-                    .firstOrNull { it.id == state.geminiModel }?.displayName ?: state.geminiModel
-                val lvl = state.thinkingLevels[state.geminiModel]
-                val pillText = if (lvl != null && lvl != com.nessuno6.mycollection.data.ThinkingLevel.AUTO && !state.geminiModel.startsWith("gemma-")) {
-                    "$modelLabel · ${lvl.label}"
-                } else {
-                    modelLabel
-                }
+                // One-tap Model & Privacy glass pills (deep-linking straight to System Intelligence's AI & Models)
+                val siCfg = state.siAiConfig
+                val activePrivacyMode = siCfg?.privacyMode ?: AiPrivacyMode.PRIVATE_HYBRID
+                val pillText = siCfg?.modelSummary() ?: "AI & Models"
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (state.aiPrivacyMode != AiPrivacyMode.ON_DEVICE_ONLY) {
+                    if (activePrivacyMode != AiPrivacyMode.ON_DEVICE_ONLY) {
                         Row(
                             modifier = Modifier
                                 .height(34.dp)
                                 .oneUiGlass(hazeState, CircleShape)
-                                .recoilClickable(RecoilKind.Button, CircleShape, onClick = onOpenModelPicker)
+                                .recoilClickable(RecoilKind.Button, CircleShape) { onOpenSiAiSettings("models") }
                                 .padding(horizontal = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1348,7 +1298,7 @@ private fun MainTabContentShell(
                         modifier = Modifier
                             .height(34.dp)
                             .oneUiGlass(hazeState, CircleShape)
-                            .recoilClickable(RecoilKind.Button, CircleShape, onClick = onOpenAiPrivacy)
+                            .recoilClickable(RecoilKind.Button, CircleShape) { onOpenSiAiSettings("privacy") }
                             .padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -1356,11 +1306,11 @@ private fun MainTabContentShell(
                         Icon(
                             painter = painterResource(R.drawable.oui_ic_category_security_privacy),
                             contentDescription = "AI privacy",
-                            tint = if (state.aiPrivacyMode == AiPrivacyMode.CLOUD_SCOPED) c.onSurfaceVariant else c.positive,
+                            tint = if (activePrivacyMode == AiPrivacyMode.CLOUD_SCOPED) c.onSurfaceVariant else c.positive,
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
-                            text = state.aiPrivacyMode.shortLabel,
+                            text = activePrivacyMode.shortLabel,
                             style = OneUi.type.caption.copy(fontWeight = FontWeight.SemiBold),
                             color = c.onSurface,
                             maxLines = 1,

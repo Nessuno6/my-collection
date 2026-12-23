@@ -1,39 +1,20 @@
 package com.nessuno6.mycollection.ai
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
-import android.util.Base64
+import androidx.core.content.FileProvider
 import com.nessuno6.mycollection.data.AskAiMessage
 import com.nessuno6.mycollection.data.CollectionItem
-import com.nessuno6.mycollection.data.CollectionPreferences
 import com.nessuno6.mycollection.data.ContextualAction
 import com.nessuno6.mycollection.data.ContextualActionType
-import com.nessuno6.mycollection.data.EncryptedKeyStore
-import com.nessuno6.mycollection.data.GeminiApiKeyEntry
 import com.nessuno6.mycollection.data.ItemType
 import com.nessuno6.mycollection.data.SiIndexedItem
-import com.nessuno6.mycollection.data.ThinkingLevel
+import com.nessuno6.mycollection.si.SystemIntelligenceClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
 
 @Serializable
 data class GeminiItemAnalysis(
@@ -59,125 +40,28 @@ data class GeminiAskResponse(
     val citedIds: List<String> = emptyList(),
 )
 
+/**
+ * Delegates all Cloud Gemini requests to System Intelligence's centralized encrypted API key vault
+ * and model configuration. My Collection never stores or touches raw API keys directly.
+ */
 class GeminiClient(private val context: Context) {
 
-    private val keyStore = EncryptedKeyStore(context)
-    private val prefs = CollectionPreferences(context)
+    private val siClient = SystemIntelligenceClient(context)
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
         coerceInputValues = true
     }
 
-    fun hasEnabledKeys(): Boolean = keyStore.loadKeys().any { it.enabled && it.apiKey.isNotBlank() }
-
-    /**
-     * Fetches the live list of generateContent-capable models directly from Google's Gemini API
-     * using the first enabled API key so newly released Google models appear automatically.
-     */
-    suspend fun fetchAvailableModels(): Result<List<String>> = withContext(Dispatchers.IO) {
-        val activeKey = keyStore.loadKeys().firstOrNull { it.enabled && it.apiKey.isNotBlank() }?.apiKey?.trim()
-            ?: return@withContext Result.failure(IllegalStateException("Add an API key first"))
-        runCatching {
-            val conn = (URL("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 12_000
-                readTimeout = 15_000
-                setRequestProperty("x-goog-api-key", activeKey)
-            }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) {
-                throw IllegalStateException("HTTP $code")
-            }
-            val modelsArray = json.parseToJsonElement(body).jsonObject["models"]?.jsonArray
-                ?: return@runCatching emptyList()
-            modelsArray.mapNotNull { el ->
-                val obj = el.jsonObject
-                val methods = obj["supportedGenerationMethods"]?.jsonArray
-                    ?.mapNotNull { it.jsonPrimitive.contentOrNull }
-                    .orEmpty()
-                if ("generateContent" !in methods) return@mapNotNull null
-                val rawName = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                rawName.removePrefix("models/").takeIf {
-                    it.isNotBlank() &&
-                        (it.startsWith("gemini-") || it.startsWith("gemma-")) &&
-                        !it.contains("embedding") &&
-                        !it.contains("aqa") &&
-                        !it.contains("tts")
-                }
-            }.distinct().sortedDescending()
-        }
-    }
-
-    suspend fun testApiKey(apiKey: String, model: String = prefs.geminiModel): Result<String> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val payload = buildJsonObject {
-                    put(
-                        "contents",
-                        buildJsonArray {
-                            add(
-                                buildJsonObject {
-                                    put(
-                                        "parts",
-                                        buildJsonArray {
-                                            add(buildJsonObject { put("text", "Reply with OK.") })
-                                        },
-                                    )
-                                },
-                            )
-                        },
-                    )
-                    put(
-                        "generationConfig",
-                        buildJsonObject {
-                            put("maxOutputTokens", 16)
-                        },
-                    )
-                }
-                val text = executeRawRequest(apiKey.trim(), model.trim(), payload.toString())
-                text.ifBlank { "Connected" }
-            }
-        }
+    suspend fun hasEnabledKeys(): Boolean = siClient.fetchAiConfig()?.hasApiKeys == true
 
     suspend fun analyzeItem(item: CollectionItem): Result<GeminiItemAnalysis> =
         withContext(Dispatchers.IO) {
-            val parts = mutableListOf<JsonObject>()
-
-            // Attach image bytes if screenshot/image
-            if (item.type == ItemType.SCREENSHOT || item.type == ItemType.IMAGE) {
-                loadResizedImageBase64(item)?.let { b64 ->
-                    parts.add(
-                        buildJsonObject {
-                            put(
-                                "inline_data",
-                                buildJsonObject {
-                                    put("mime_type", "image/jpeg")
-                                    put("data", b64)
-                                },
-                            )
-                        },
-                    )
-                }
-            }
-
-            // Attach audio bytes if voice note
-            if (item.type == ItemType.VOICE) {
-                loadAudioBase64(item)?.let { (mime, b64) ->
-                    parts.add(
-                        buildJsonObject {
-                            put(
-                                "inline_data",
-                                buildJsonObject {
-                                    put("mime_type", mime)
-                                    put("data", b64)
-                                },
-                            )
-                        },
-                    )
-                }
+            val mediaUri = resolveShareableMediaUri(item)
+            val mediaKind = when (item.type) {
+                ItemType.SCREENSHOT, ItemType.IMAGE -> if (mediaUri != null) "image" else null
+                ItemType.VOICE -> if (mediaUri != null) "audio" else null
+                else -> null
             }
 
             val prompt = buildString {
@@ -212,33 +96,14 @@ class GeminiClient(private val context: Context) {
                 appendLine("Only include actions that are truly grounded in the item content.")
             }
 
-            parts.add(buildJsonObject { put("text", prompt) })
-
-            val model = prefs.geminiModel
-            val thinking = prefs.getThinkingLevel(model)
-            val payload = buildJsonObject {
-                put(
-                    "contents",
-                    buildJsonArray {
-                        add(
-                            buildJsonObject {
-                                put("parts", JsonArray(parts))
-                            },
-                        )
-                    },
-                )
-                put(
-                    "generationConfig",
-                    buildGenerationConfig(
-                        model = model,
-                        thinking = thinking,
-                        temperature = 0.2,
-                        responseMimeType = "application/json",
-                    ),
-                )
-            }
-
-            executeWithKeyRotation(payload.toString()).mapCatching { rawText ->
+            siClient.runCloudGemini(
+                prompt = prompt,
+                temperature = 0.2,
+                responseMimeType = "application/json",
+                mediaUri = mediaUri,
+                mediaKind = mediaKind,
+                audioMimeType = item.mimeType.ifBlank { "audio/mp4" },
+            ).mapCatching { rawText ->
                 val cleaned = stripCodeFence(rawText)
                 json.decodeFromString<GeminiItemAnalysis>(cleaned)
             }
@@ -259,36 +124,11 @@ class GeminiClient(private val context: Context) {
                 $contextBlock
             """.trimIndent()
 
-            val model = prefs.geminiModel
-            val thinking = prefs.getThinkingLevel(model)
-            val payload = buildJsonObject {
-                put(
-                    "contents",
-                    buildJsonArray {
-                        add(
-                            buildJsonObject {
-                                put(
-                                    "parts",
-                                    buildJsonArray {
-                                        add(buildJsonObject { put("text", prompt) })
-                                    },
-                                )
-                            },
-                        )
-                    },
-                )
-                put(
-                    "generationConfig",
-                    buildGenerationConfig(
-                        model = model,
-                        thinking = thinking,
-                        temperature = 0.3,
-                        maxOutputTokens = 280,
-                    ),
-                )
-            }
-
-            executeWithKeyRotation(payload.toString()).map { it.trim() }
+            siClient.runCloudGemini(
+                prompt = prompt,
+                temperature = 0.3,
+                maxOutputTokens = 280,
+            ).map { it.trim() }
         }
 
     suspend fun askCollection(
@@ -359,183 +199,30 @@ class GeminiClient(private val context: Context) {
             User question: ${if (redactPii) PrivacyContextEngine.redactForCloud(question) else question}
         """.trimIndent()
 
-        val model = prefs.geminiModel
-        val thinking = prefs.getThinkingLevel(model)
-        val payload = buildJsonObject {
-            put(
-                "contents",
-                buildJsonArray {
-                    add(
-                        buildJsonObject {
-                            put(
-                                "parts",
-                                buildJsonArray {
-                                    add(buildJsonObject { put("text", prompt) })
-                                },
-                            )
-                        },
-                    )
-                },
-            )
-            put(
-                "generationConfig",
-                buildGenerationConfig(
-                    model = model,
-                    thinking = thinking,
-                    temperature = 0.25,
-                    responseMimeType = "application/json",
-                ),
-            )
-        }
-
-        executeWithKeyRotation(payload.toString()).mapCatching { rawText ->
+        siClient.runCloudGemini(
+            prompt = prompt,
+            temperature = 0.25,
+            responseMimeType = "application/json",
+        ).mapCatching { rawText ->
             val cleaned = stripCodeFence(rawText)
             json.decodeFromString<GeminiAskResponse>(cleaned)
         }
     }
 
-    private fun buildGenerationConfig(
-        model: String,
-        thinking: ThinkingLevel,
-        temperature: Double,
-        responseMimeType: String? = null,
-        maxOutputTokens: Int? = null,
-    ): JsonObject = buildJsonObject {
-        put("temperature", temperature)
-        if (responseMimeType != null) put("responseMimeType", responseMimeType)
-        if (maxOutputTokens != null) put("maxOutputTokens", maxOutputTokens)
-        val apiThinking = thinking.apiValue
-        val isGemma = model.startsWith("gemma-", ignoreCase = true)
-        if (apiThinking != null && !isGemma) {
-            put(
-                "thinkingConfig",
-                buildJsonObject {
-                    put("thinkingLevel", apiThinking)
-                },
-            )
-        }
-    }
-
-    private fun executeWithKeyRotation(requestBody: String): Result<String> {
-        val allKeys = keyStore.loadKeys().toMutableList()
-        val enabledIndices = allKeys.indices.filter { allKeys[it].enabled && allKeys[it].apiKey.isNotBlank() }
-        if (enabledIndices.isEmpty()) {
-            return Result.failure(IllegalStateException("No Gemini API key configured. Add one in Settings > Gemini API Keys."))
-        }
-
-        val model = prefs.geminiModel
-        val startOffset = prefs.activeKeyCursor % enabledIndices.size
-        var lastError: Throwable = IllegalStateException("Gemini request failed")
-
-        for (step in enabledIndices.indices) {
-            val listIdx = enabledIndices[(startOffset + step) % enabledIndices.size]
-            val entry = allKeys[listIdx]
-            try {
-                val output = executeRawRequest(entry.apiKey.trim(), model, requestBody)
-                allKeys[listIdx] = entry.copy(lastError = "", lastUsedMs = System.currentTimeMillis())
-                keyStore.saveKeys(allKeys)
-                prefs.activeKeyCursor = (startOffset + step + 1) % enabledIndices.size
-                return Result.success(output)
-            } catch (t: Throwable) {
-                lastError = t
-                allKeys[listIdx] = entry.copy(
-                    lastError = (t.message ?: "Request failed").take(140),
-                    lastUsedMs = System.currentTimeMillis(),
-                )
-                keyStore.saveKeys(allKeys)
+    private fun resolveShareableMediaUri(item: CollectionItem): Uri? {
+        if (item.localMediaPath.isNotBlank()) {
+            val file = File(item.localMediaPath)
+            if (file.exists()) {
+                return runCatching {
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                }.getOrNull()
             }
         }
-        return Result.failure(lastError)
+        if (item.mediaUri.isNotBlank()) {
+            return runCatching { Uri.parse(item.mediaUri) }.getOrNull()
+        }
+        return null
     }
-
-    private fun executeRawRequest(apiKey: String, model: String, requestBody: String): String {
-        val safeModel = URLEncoder.encode(model, "UTF-8")
-        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$safeModel:generateContent"
-        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 20_000
-            readTimeout = 45_000
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            setRequestProperty("x-goog-api-key", apiKey)
-        }
-
-        conn.outputStream.use { it.write(requestBody.toByteArray(Charsets.UTF_8)) }
-
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-        if (code !in 200..299) {
-            val apiMsg = runCatching {
-                json.parseToJsonElement(body).jsonObject["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
-            }.getOrNull()
-            throw IllegalStateException(apiMsg ?: "Gemini HTTP $code")
-        }
-
-        val root = json.parseToJsonElement(body).jsonObject
-        val candidates = root["candidates"]?.jsonArray
-        val firstParts = candidates?.firstOrNull()?.jsonObject?.get("content")?.jsonObject?.get("parts")?.jsonArray
-        val combinedText = firstParts?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }?.joinToString("\n").orEmpty()
-        if (combinedText.isBlank()) {
-            throw IllegalStateException("Gemini returned an empty response")
-        }
-        return combinedText
-    }
-
-    private fun loadResizedImageBase64(item: CollectionItem): String? = runCatching {
-        val bitmap: Bitmap? = when {
-            item.localMediaPath.isNotBlank() && File(item.localMediaPath).exists() ->
-                decodeSampledBitmap(File(item.localMediaPath))
-            item.mediaUri.isNotBlank() ->
-                context.contentResolver.openInputStream(Uri.parse(item.mediaUri))?.use { stream ->
-                    BitmapFactory.decodeStream(stream)
-                }
-            else -> null
-        }
-        if (bitmap == null) return@runCatching null
-        val maxSide = 1280
-        val scaled = if (bitmap.width > maxSide || bitmap.height > maxSide) {
-            val ratio = minOf(maxSide.toFloat() / bitmap.width, maxSide.toFloat() / bitmap.height)
-            Bitmap.createScaledBitmap(
-                bitmap,
-                (bitmap.width * ratio).toInt().coerceAtLeast(1),
-                (bitmap.height * ratio).toInt().coerceAtLeast(1),
-                true,
-            )
-        } else {
-            bitmap
-        }
-        val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
-        if (scaled !== bitmap) scaled.recycle()
-        bitmap.recycle()
-        Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-    }.getOrNull()
-
-    private fun decodeSampledBitmap(file: File): Bitmap? {
-        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, opts)
-        var sample = 1
-        while (opts.outWidth / sample > 2048 || opts.outHeight / sample > 2048) {
-            sample *= 2
-        }
-        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-        return BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
-    }
-
-    private fun loadAudioBase64(item: CollectionItem): Pair<String, String>? = runCatching {
-        val bytes = when {
-            item.localMediaPath.isNotBlank() && File(item.localMediaPath).exists() ->
-                File(item.localMediaPath).readBytes()
-            item.mediaUri.isNotBlank() ->
-                context.contentResolver.openInputStream(Uri.parse(item.mediaUri))?.use { it.readBytes() }
-            else -> null
-        } ?: return@runCatching null
-        // Cap inline audio at 12 MB
-        if (bytes.size > 12 * 1024 * 1024) return@runCatching null
-        val mime = item.mimeType.ifBlank { "audio/mp4" }
-        mime to Base64.encodeToString(bytes, Base64.NO_WRAP)
-    }.getOrNull()
 
     private fun stripCodeFence(raw: String): String {
         val trimmed = raw.trim()

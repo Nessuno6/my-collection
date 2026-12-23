@@ -5,12 +5,39 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
+import android.os.Bundle
 import androidx.core.content.ContextCompat
+import com.nessuno6.mycollection.data.AiPrivacyMode
 import com.nessuno6.mycollection.data.SiConnectionStatus
 import com.nessuno6.mycollection.data.SiIndexedItem
 import com.nessuno6.mycollection.data.SiStats
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+data class SiAiConfig(
+    val hasApiKeys: Boolean = false,
+    val activeKeyCount: Int = 0,
+    val geminiModel: String = "gemini-helium",
+    val geminiModelDisplay: String = "Gemini Helium",
+    val thinkingLevel: String = "HIGH",
+    val thinkingLabel: String = "High",
+    val privacyMode: AiPrivacyMode = AiPrivacyMode.PRIVATE_HYBRID,
+    val allowCollectionInCloud: Boolean = true,
+    val allowCalendarInCloud: Boolean = false,
+    val allowNotifContactsInCloud: Boolean = false,
+    val allowPhotosFilesInCloud: Boolean = false,
+    val redactPii: Boolean = true,
+    val confirmBeforeSend: Boolean = false,
+    val localLlmReady: Boolean = false,
+    val localLlmName: String = "",
+) {
+    fun modelSummary(): String =
+        if (thinkingLabel.isNotBlank() && !thinkingLabel.equals("Auto", ignoreCase = true) && !geminiModel.startsWith("gemma-", ignoreCase = true)) {
+            "$geminiModelDisplay · $thinkingLabel"
+        } else {
+            geminiModelDisplay
+        }
+}
 
 /**
  * Client bridge into the user's System Intelligence app (`com.nessuno6.systemintelligence`).
@@ -36,6 +63,20 @@ class SystemIntelligenceClient(private val context: Context) {
         context.startActivity(intent)
         true
     }.getOrDefault(false)
+
+    /** Deep-links directly into System Intelligence's Settings -> Cloud AI & Models section. */
+    fun openAiSettings(section: String = ""): Boolean {
+        val targeted = runCatching {
+            val intent = Intent(ACTION_OPEN_AI_SETTINGS).apply {
+                setPackage(PACKAGE_NAME)
+                if (section.isNotBlank()) putExtra("section", section)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        return targeted || openSystemIntelligenceApp()
+    }
 
     suspend fun probeStatusAndStats(): Pair<SiConnectionStatus, SiStats?> = withContext(Dispatchers.IO) {
         if (!isInstalled()) return@withContext SiConnectionStatus.NOT_INSTALLED to null
@@ -219,6 +260,81 @@ class SystemIntelligenceClient(private val context: Context) {
         }
     }
 
+    suspend fun fetchAiConfig(): SiAiConfig? = withContext(Dispatchers.IO) {
+        if (!isInstalled() || !hasRuntimePermission()) return@withContext null
+        runCatching {
+            val b = context.contentResolver.call(
+                Uri.parse("content://$AUTHORITY"),
+                METHOD_AI_CONFIG_STATUS,
+                null,
+                null,
+            ) ?: return@runCatching null
+            SiAiConfig(
+                hasApiKeys = b.getBoolean("has_api_keys", false),
+                activeKeyCount = b.getInt("active_key_count", 0),
+                geminiModel = b.getString("gemini_model").orEmpty().ifBlank { "gemini-helium" },
+                geminiModelDisplay = b.getString("gemini_model_display").orEmpty().ifBlank { "Gemini Helium" },
+                thinkingLevel = b.getString("thinking_level").orEmpty().ifBlank { "AUTO" },
+                thinkingLabel = b.getString("thinking_label").orEmpty().ifBlank { "Auto" },
+                privacyMode = AiPrivacyMode.fromKey(b.getString("privacy_mode")),
+                allowCollectionInCloud = b.getBoolean("allow_collection_cloud", true),
+                allowCalendarInCloud = b.getBoolean("allow_calendar_cloud", false),
+                allowNotifContactsInCloud = b.getBoolean("allow_notif_contacts_cloud", false),
+                allowPhotosFilesInCloud = b.getBoolean("allow_photos_files_cloud", false),
+                redactPii = b.getBoolean("redact_pii", true),
+                confirmBeforeSend = b.getBoolean("confirm_before_send", false),
+                localLlmReady = b.getBoolean("local_llm_ready", false),
+                localLlmName = b.getString("local_llm_name").orEmpty(),
+            )
+        }.getOrNull()
+    }
+
+    /**
+     * Executes a Cloud Gemini request via System Intelligence's encrypted API key vault and active model.
+     * My Collection never stores or touches raw API keys.
+     */
+    suspend fun runCloudGemini(
+        prompt: String,
+        temperature: Double = 0.25,
+        responseMimeType: String? = null,
+        maxOutputTokens: Int? = null,
+        mediaUri: Uri? = null,
+        mediaKind: String? = null,
+        audioMimeType: String? = null,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        if (!isInstalled()) return@withContext Result.failure(IllegalStateException("Install System Intelligence to manage AI models & keys"))
+        if (!hasRuntimePermission()) return@withContext Result.failure(SecurityException("Connect System Intelligence in Settings first"))
+        runCatching {
+            if (mediaUri != null) {
+                runCatching {
+                    context.grantUriPermission(PACKAGE_NAME, mediaUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+            val extras = Bundle().apply {
+                putString("prompt", prompt)
+                putDouble("temperature", temperature)
+                if (!responseMimeType.isNullOrBlank()) putString("response_mime_type", responseMimeType)
+                if (maxOutputTokens != null && maxOutputTokens > 0) putInt("max_output_tokens", maxOutputTokens)
+                if (mediaUri != null) putString("media_uri", mediaUri.toString())
+                if (!mediaKind.isNullOrBlank()) putString("media_kind", mediaKind)
+                if (!audioMimeType.isNullOrBlank()) putString("audio_mime_type", audioMimeType)
+            }
+            val bundle = context.contentResolver.call(
+                Uri.parse("content://$AUTHORITY"),
+                METHOD_RUN_CLOUD_GEMINI,
+                prompt,
+                extras,
+            ) ?: throw IllegalStateException("System Intelligence returned no response")
+            val ok = bundle.getBoolean("ok", false)
+            val reply = bundle.getString("reply").orEmpty()
+            if (!ok || reply.isBlank()) {
+                val err = bundle.getString("error").orEmpty().ifBlank { "Cloud AI request failed in System Intelligence" }
+                throw IllegalStateException(err)
+            }
+            reply
+        }
+    }
+
     companion object {
         const val PACKAGE_NAME = "com.nessuno6.systemintelligence"
         const val AUTHORITY = "com.nessuno6.systemintelligence.provider"
@@ -226,5 +342,8 @@ class SystemIntelligenceClient(private val context: Context) {
             "com.nessuno6.systemintelligence.permission.ACCESS_INDEXED_FILES"
         const val METHOD_LOCAL_LLM_STATUS = "local_llm_status"
         const val METHOD_RUN_LOCAL_LLM = "run_local_llm"
+        const val METHOD_AI_CONFIG_STATUS = "ai_config_status"
+        const val METHOD_RUN_CLOUD_GEMINI = "run_cloud_gemini"
+        const val ACTION_OPEN_AI_SETTINGS = "com.nessuno6.systemintelligence.ACTION_OPEN_AI_SETTINGS"
     }
 }

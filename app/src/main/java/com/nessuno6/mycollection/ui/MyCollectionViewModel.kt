@@ -13,15 +13,13 @@ import com.nessuno6.mycollection.data.AskAiMessage
 import com.nessuno6.mycollection.data.CollectionDatabase
 import com.nessuno6.mycollection.data.CollectionItem
 import com.nessuno6.mycollection.data.CollectionPreferences
-import com.nessuno6.mycollection.data.EncryptedKeyStore
-import com.nessuno6.mycollection.data.GeminiApiKeyEntry
 import com.nessuno6.mycollection.data.ItemType
 import com.nessuno6.mycollection.data.PendingCloudApproval
 import com.nessuno6.mycollection.data.SiConnectionStatus
 import com.nessuno6.mycollection.data.SiIndexedItem
 import com.nessuno6.mycollection.data.SiStats
 import com.nessuno6.mycollection.data.SmartCollection
-import com.nessuno6.mycollection.data.ThinkingLevel
+import com.nessuno6.mycollection.si.SiAiConfig
 import com.nessuno6.mycollection.si.SystemIntelligenceClient
 import com.nessuno6.mycollection.updater.GitHubUpdater
 import com.nessuno6.mycollection.updater.UpdateInfo
@@ -46,8 +44,6 @@ enum class MainTab(val label: String) {
 
 enum class SubPage {
     NONE,
-    API_KEYS,
-    AI_PRIVACY,
     PRIVATE_VAULT,
     RECYCLE_BIN,
     COLLECTION_DETAIL,
@@ -79,28 +75,16 @@ data class MyCollectionUiState(
     val askMessages: List<AskAiMessage> = emptyList(),
     val isAskingAi: Boolean = false,
     val pendingCloudApproval: PendingCloudApproval? = null,
-    // System Intelligence
+    // System Intelligence (single source of truth for AI keys, models & privacy)
     val siStatus: SiConnectionStatus = SiConnectionStatus.NOT_INSTALLED,
     val siStats: SiStats? = null,
     val siLocalLlmReady: Boolean = false,
     val siLocalLlmName: String = "",
-    // Gemini API Keys & Settings
-    val geminiKeys: List<GeminiApiKeyEntry> = emptyList(),
-    val geminiModel: String = CollectionPreferences.DEFAULT_GEMINI_MODEL,
-    val thinkingLevels: Map<String, ThinkingLevel> = emptyMap(),
-    val availableModels: List<String> = CollectionPreferences.PRESET_MODELS,
-    val isLoadingModels: Boolean = false,
-    val testingKeyId: String? = null,
+    val siAiConfig: SiAiConfig? = null,
+    // App Settings
     val autoAnalyzeOnCapture: Boolean = false,
     val includeSiInAskAi: Boolean = true,
     val screenPrivacyInPrivateVault: Boolean = true,
-    val aiPrivacyMode: AiPrivacyMode = AiPrivacyMode.PRIVATE_HYBRID,
-    val allowCollectionItemsInCloud: Boolean = true,
-    val allowCalendarInCloud: Boolean = false,
-    val allowNotificationsContactsInCloud: Boolean = false,
-    val allowPhotosFilesInCloud: Boolean = false,
-    val redactPiiBeforeCloud: Boolean = true,
-    val confirmBeforeCloudSend: Boolean = false,
     val dismissedSetupBanner: Boolean = false,
     // Updates
     val updateInfo: UpdateInfo? = null,
@@ -115,7 +99,6 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
     private val ctx = application.applicationContext
     private val db = CollectionDatabase.getInstance(ctx)
     private val prefs = CollectionPreferences(ctx)
-    private val keyStore = EncryptedKeyStore(ctx)
     private val siClient = SystemIntelligenceClient(ctx)
     private val gemini = GeminiClient(ctx)
 
@@ -140,26 +123,15 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
             val priv = db.getPrivateItems()
             val trash = db.getTrashedItems()
             val cols = db.getAllCollections()
-            val keys = keyStore.loadKeys()
             _state.update {
                 it.copy(
                     items = active,
                     privateItems = priv,
                     trashedItems = trash,
                     collections = cols,
-                    geminiKeys = keys,
-                    geminiModel = prefs.geminiModel,
-                    thinkingLevels = prefs.getAllThinkingLevels((it.availableModels + prefs.geminiModel).distinct()),
                     autoAnalyzeOnCapture = prefs.autoAnalyzeOnCapture,
                     includeSiInAskAi = prefs.includeSystemIntelligenceInAskAi,
                     screenPrivacyInPrivateVault = prefs.screenPrivacyInPrivateVault,
-                    aiPrivacyMode = prefs.aiPrivacyMode,
-                    allowCollectionItemsInCloud = prefs.allowCollectionItemsInCloud,
-                    allowCalendarInCloud = prefs.allowCalendarInCloud,
-                    allowNotificationsContactsInCloud = prefs.allowNotificationsContactsInCloud,
-                    allowPhotosFilesInCloud = prefs.allowPhotosFilesInCloud,
-                    redactPiiBeforeCloud = prefs.redactPiiBeforeCloud,
-                    confirmBeforeCloudSend = prefs.confirmBeforeCloudSend,
                     lastUpdateCheckMs = prefs.lastUpdateCheckMs,
                 )
             }
@@ -237,7 +209,14 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
     fun refreshSystemIntelligenceStatus(autoSyncIfEnabled: Boolean = false) {
         viewModelScope.launch {
             val (status, stats) = siClient.probeStatusAndStats()
-            val (llmReady, llmName) = if (status == SiConnectionStatus.CONNECTED) {
+            val aiConfig = if (status == SiConnectionStatus.CONNECTED) {
+                siClient.fetchAiConfig()
+            } else {
+                null
+            }
+            val (llmReady, llmName) = if (aiConfig != null) {
+                aiConfig.localLlmReady to aiConfig.localLlmName
+            } else if (status == SiConnectionStatus.CONNECTED) {
                 siClient.probeLocalLlmStatus()
             } else {
                 false to ""
@@ -248,6 +227,7 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                     siStats = stats,
                     siLocalLlmReady = llmReady,
                     siLocalLlmName = llmName,
+                    siAiConfig = aiConfig,
                 )
             }
         }
@@ -255,6 +235,12 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
 
     fun openSystemIntelligenceApp() {
         if (!siClient.openSystemIntelligenceApp()) {
+            showToast("System Intelligence is not installed on this device.")
+        }
+    }
+
+    fun openSystemIntelligenceAiSettings(section: String = "") {
+        if (!siClient.openAiSettings(section)) {
             showToast("System Intelligence is not installed on this device.")
         }
     }
@@ -444,11 +430,11 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
     // ─── Gemini AI Analysis & Collection Summarization ───────────────────────────
 
     fun analyzeItemWithGemini(itemId: String, quiet: Boolean = false) {
-        if (!gemini.hasEnabledKeys()) {
-            if (!quiet) showToast("Add a Gemini API key in Settings first")
-            return
-        }
         viewModelScope.launch {
+            if (!gemini.hasEnabledKeys()) {
+                if (!quiet) showToast("Add a Gemini API key in System Intelligence → Settings first")
+                return@launch
+            }
             val item = withContext(Dispatchers.IO) { db.getItemById(itemId) } ?: return@launch
             _state.update { it.copy(analyzingItemIds = it.analyzingItemIds + itemId) }
             val result = gemini.analyzeItem(item)
@@ -502,11 +488,11 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
     }
 
     fun summarizeCollectionWithGemini(collectionId: String) {
-        if (!gemini.hasEnabledKeys()) {
-            showToast("Add a Gemini API key in Settings first")
-            return
-        }
         viewModelScope.launch {
+            if (!gemini.hasEnabledKeys()) {
+                showToast("Add a Gemini API key in System Intelligence → Settings first")
+                return@launch
+            }
             val col = _state.value.collections.firstOrNull { it.id == collectionId } ?: return@launch
             val items = withContext(Dispatchers.IO) { db.getItemsInCollection(collectionId) }
             _state.update { it.copy(summarizingCollectionIds = it.summarizingCollectionIds + collectionId) }
@@ -812,16 +798,20 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
         )
     }
 
-    private fun currentCloudDataPolicy(): PrivacyContextEngine.CloudDataPolicy =
-        PrivacyContextEngine.CloudDataPolicy(
-            mode = prefs.aiPrivacyMode,
-            allowCollectionItemsInCloud = prefs.allowCollectionItemsInCloud,
-            allowCalendarInCloud = prefs.allowCalendarInCloud,
-            allowNotificationsContactsInCloud = prefs.allowNotificationsContactsInCloud,
-            allowPhotosFilesInCloud = prefs.allowPhotosFilesInCloud,
-            redactPiiBeforeCloud = prefs.redactPiiBeforeCloud,
-            confirmBeforeCloudSend = prefs.confirmBeforeCloudSend,
+    private suspend fun currentCloudDataPolicy(): PrivacyContextEngine.CloudDataPolicy {
+        val fresh = siClient.fetchAiConfig()?.also { cfg ->
+            _state.update { it.copy(siAiConfig = cfg, siLocalLlmReady = cfg.localLlmReady, siLocalLlmName = cfg.localLlmName) }
+        } ?: _state.value.siAiConfig
+        return PrivacyContextEngine.CloudDataPolicy(
+            mode = fresh?.privacyMode ?: AiPrivacyMode.PRIVATE_HYBRID,
+            allowCollectionItemsInCloud = fresh?.allowCollectionInCloud ?: true,
+            allowCalendarInCloud = fresh?.allowCalendarInCloud ?: false,
+            allowNotificationsContactsInCloud = fresh?.allowNotifContactsInCloud ?: false,
+            allowPhotosFilesInCloud = fresh?.allowPhotosFilesInCloud ?: false,
+            redactPiiBeforeCloud = fresh?.redactPii ?: true,
+            confirmBeforeCloudSend = fresh?.confirmBeforeSend ?: false,
         )
+    }
 
     fun clearAskHistory() {
         _state.update { it.copy(askMessages = emptyList(), pendingCloudApproval = null) }
@@ -961,116 +951,7 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
-    // ─── Gemini API Key Vault Management ─────────────────────────────────────────
-
-    fun addGeminiApiKey(label: String, apiKey: String) {
-        val cleanKey = apiKey.trim()
-        if (cleanKey.isBlank()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            val current = keyStore.loadKeys().toMutableList()
-            val entry = GeminiApiKeyEntry(
-                id = "key_${UUID.randomUUID().toString().take(8)}",
-                label = label.trim().ifBlank { "Gemini Key ${current.size + 1}" },
-                apiKey = cleanKey,
-                enabled = true,
-            )
-            current.add(entry)
-            keyStore.saveKeys(current)
-            refreshAll()
-            withContext(Dispatchers.Main) {
-                showToast("Saved ${entry.label}")
-                testGeminiApiKey(entry.id)
-                refreshAvailableModels(silent = true)
-            }
-        }
-    }
-
-    fun toggleGeminiApiKey(keyId: String, enabled: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val updated = keyStore.loadKeys().map { if (it.id == keyId) it.copy(enabled = enabled) else it }
-            keyStore.saveKeys(updated)
-            refreshAll()
-        }
-    }
-
-    fun deleteGeminiApiKey(keyId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val updated = keyStore.loadKeys().filterNot { it.id == keyId }
-            keyStore.saveKeys(updated)
-            refreshAll()
-            withContext(Dispatchers.Main) { showToast("API key removed") }
-        }
-    }
-
-    fun testGeminiApiKey(keyId: String) {
-        val entry = _state.value.geminiKeys.firstOrNull { it.id == keyId } ?: return
-        viewModelScope.launch {
-            _state.update { it.copy(testingKeyId = keyId) }
-            val result = gemini.testApiKey(entry.apiKey, _state.value.geminiModel)
-            withContext(Dispatchers.IO) {
-                val updated = keyStore.loadKeys().map {
-                    if (it.id == keyId) {
-                        it.copy(
-                            lastError = result.exceptionOrNull()?.message.orEmpty().take(140),
-                            lastUsedMs = System.currentTimeMillis(),
-                        )
-                    } else {
-                        it
-                    }
-                }
-                keyStore.saveKeys(updated)
-            }
-            refreshAll()
-            _state.update { it.copy(testingKeyId = null) }
-            result.fold(
-                onSuccess = { showToast("${entry.label} verified (${_state.value.geminiModel})") },
-                onFailure = { showToast("Key error: ${it.message ?: "Failed"}") },
-            )
-        }
-    }
-
-    fun setGeminiModel(model: String) {
-        prefs.geminiModel = model
-        _state.update { s ->
-            val models = (s.availableModels + prefs.geminiModel).distinct()
-            s.copy(
-                geminiModel = prefs.geminiModel,
-                availableModels = models,
-                thinkingLevels = prefs.getAllThinkingLevels(models),
-            )
-        }
-        showToast("Model: ${prefs.geminiModel}")
-    }
-
-    fun setThinkingLevel(modelId: String, level: ThinkingLevel) {
-        prefs.setThinkingLevel(modelId, level)
-        _state.update { s ->
-            s.copy(thinkingLevels = s.thinkingLevels + (modelId to level))
-        }
-    }
-
-    fun refreshAvailableModels(silent: Boolean = false) {
-        viewModelScope.launch {
-            _state.update { it.copy(isLoadingModels = true) }
-            gemini.fetchAvailableModels().fold(
-                onSuccess = { fetched ->
-                    val merged = (CollectionPreferences.PRESET_MODELS + fetched).distinct()
-                    _state.update {
-                        it.copy(
-                            availableModels = merged,
-                            thinkingLevels = prefs.getAllThinkingLevels(merged),
-                            isLoadingModels = false,
-                        )
-                    }
-                    if (!silent) showToast("${fetched.size} models loaded")
-                },
-                onFailure = { err ->
-                    _state.update { it.copy(isLoadingModels = false) }
-                    if (!silent) showToast(err.message ?: "Failed to load models")
-                },
-            )
-        }
-    }
+    // ─── App Preferences (AI keys, models & privacy live in System Intelligence) ─
 
     fun setAutoAnalyzeOnCapture(enabled: Boolean) {
         prefs.autoAnalyzeOnCapture = enabled
@@ -1085,41 +966,6 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
     fun setScreenPrivacyInPrivateVault(enabled: Boolean) {
         prefs.screenPrivacyInPrivateVault = enabled
         _state.update { it.copy(screenPrivacyInPrivateVault = enabled) }
-    }
-
-    fun setAiPrivacyMode(mode: AiPrivacyMode) {
-        prefs.aiPrivacyMode = mode
-        _state.update { it.copy(aiPrivacyMode = mode) }
-    }
-
-    fun setAllowCollectionItemsInCloud(enabled: Boolean) {
-        prefs.allowCollectionItemsInCloud = enabled
-        _state.update { it.copy(allowCollectionItemsInCloud = enabled) }
-    }
-
-    fun setAllowCalendarInCloud(enabled: Boolean) {
-        prefs.allowCalendarInCloud = enabled
-        _state.update { it.copy(allowCalendarInCloud = enabled) }
-    }
-
-    fun setAllowNotificationsContactsInCloud(enabled: Boolean) {
-        prefs.allowNotificationsContactsInCloud = enabled
-        _state.update { it.copy(allowNotificationsContactsInCloud = enabled) }
-    }
-
-    fun setAllowPhotosFilesInCloud(enabled: Boolean) {
-        prefs.allowPhotosFilesInCloud = enabled
-        _state.update { it.copy(allowPhotosFilesInCloud = enabled) }
-    }
-
-    fun setRedactPiiBeforeCloud(enabled: Boolean) {
-        prefs.redactPiiBeforeCloud = enabled
-        _state.update { it.copy(redactPiiBeforeCloud = enabled) }
-    }
-
-    fun setConfirmBeforeCloudSend(enabled: Boolean) {
-        prefs.confirmBeforeCloudSend = enabled
-        _state.update { it.copy(confirmBeforeCloudSend = enabled) }
     }
 
     // ─── Auto-Updates ────────────────────────────────────────────────────────────
