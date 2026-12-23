@@ -2,6 +2,7 @@ package com.nessuno6.mycollection.ui
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.media.MediaPlayer
@@ -396,6 +397,7 @@ fun ItemDetailPane(
                         item.contextualActions.forEach { action ->
                             val iconRes = when (action.type) {
                                 ContextualActionType.CALENDAR_EVENT -> R.drawable.mc_ic_calendar
+                                ContextualActionType.SAMSUNG_NOTES_LIST -> R.drawable.mc_ic_check
                                 ContextualActionType.OPEN_URL -> R.drawable.mc_ic_link
                                 ContextualActionType.COPY_CODE -> R.drawable.mc_ic_copy
                                 else -> R.drawable.oui_tw_ic_ai_assistant
@@ -997,6 +999,14 @@ private fun executeContextualAction(
                 context.startActivity(intent)
             }.onFailure { onShowMessage("No calendar app found") }
         }
+        ContextualActionType.SAMSUNG_NOTES_LIST -> {
+            openInSamsungNotes(
+                context = context,
+                title = action.value.ifBlank { "List" },
+                rawList = action.extra.ifBlank { action.value },
+                onShowMessage = onShowMessage,
+            )
+        }
         ContextualActionType.OPEN_MAPS -> {
             runCatching {
                 val uri = Uri.parse("geo:0,0?q=${Uri.encode(action.value)}")
@@ -1018,6 +1028,56 @@ private fun executeContextualAction(
             onShowMessage("Copied: ${action.value}")
         }
     }
+}
+
+private fun formatChecklistBody(raw: String): String {
+    val leadingBullet = Regex("^[\\-*•☐☑✓✔]+\\s*|^\\[\\s*[xX]?\\s*]\\s*")
+    val lines = raw.lineSequence()
+        .map { it.trim().replace(leadingBullet, "").trim() }
+        .filter { it.isNotBlank() }
+        .toList()
+    if (lines.isEmpty()) return raw.trim()
+    return lines.joinToString("\n") { "☐ $it" }
+}
+
+private fun openInSamsungNotes(
+    context: Context,
+    title: String,
+    rawList: String,
+    onShowMessage: (String) -> Unit,
+) {
+    val body = formatChecklistBody(rawList)
+    val directNewNote = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        component = ComponentName(
+            "com.samsung.android.app.notes",
+            "com.samsung.android.app.notes.nativecomposer.NativeComposerActionNewActivity",
+        )
+        putExtra(Intent.EXTRA_SUBJECT, title)
+        putExtra(Intent.EXTRA_TEXT, body)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    if (runCatching { context.startActivity(directNewNote); true }.getOrDefault(false)) return
+
+    val pkgFallback = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        setPackage("com.samsung.android.app.notes")
+        putExtra(Intent.EXTRA_SUBJECT, title)
+        putExtra(Intent.EXTRA_TEXT, body)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    if (runCatching { context.startActivity(pkgFallback); true }.getOrDefault(false)) return
+
+    runCatching {
+        val share = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            putExtra(Intent.EXTRA_TEXT, "$title\n\n$body")
+        }
+        context.startActivity(
+            Intent.createChooser(share, "Save list to Notes").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    }.onFailure { onShowMessage("Samsung Notes not available") }
 }
 
 private fun copyToClipboard(context: Context, text: String) {

@@ -33,6 +33,7 @@ enum class AiStatus(val key: String) {
 @Serializable
 enum class ContextualActionType {
     CALENDAR_EVENT,
+    SAMSUNG_NOTES_LIST,
     OPEN_URL,
     OPEN_MAPS,
     CALL_PHONE,

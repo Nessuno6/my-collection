@@ -138,10 +138,10 @@ class GeminiClient(private val context: Context) {
                   "suggestedCollection": "Short collection name such as Travel, Receipts, Shopping, Recipes, Reading List, Events, Work, Inspiration, or Voice Memos",
                   "actions": [
                     {
-                      "type": "CALENDAR_EVENT | OPEN_URL | OPEN_MAPS | CALL_PHONE | SEND_EMAIL | COPY_CODE",
-                      "label": "Short action label (e.g. Add flight to Calendar, Open link, Copy order code)",
-                      "value": "The URL, address, phone number, email, code, or event title",
-                      "extra": "Optional ISO date/time or location for CALENDAR_EVENT"
+                      "type": "CALENDAR_EVENT | SAMSUNG_NOTES_LIST | OPEN_URL | OPEN_MAPS | CALL_PHONE | SEND_EMAIL | COPY_CODE",
+                      "label": "Short action label (e.g. Save list to Samsung Notes, Add flight to Calendar, Open link, Copy order code)",
+                      "value": "List title for SAMSUNG_NOTES_LIST, or the URL, address, phone number, email, code, or event title",
+                      "extra": "For SAMSUNG_NOTES_LIST: clean newline-separated list items (one item per line, no chat timestamps or UI noise). For CALENDAR_EVENT: optional ISO date/time or location"
                     }
                   ]
                 }
@@ -154,6 +154,7 @@ class GeminiClient(private val context: Context) {
             if (item.sourceUrl.isNotBlank()) appendLine("- Source URL: ${item.sourceUrl}")
             if (item.bodyText.isNotBlank()) appendLine("- Existing text / OCR: ${item.bodyText.take(4000)}")
             if (item.tags.isNotEmpty()) appendLine("- Existing tags: ${item.tags.joinToString(", ")}")
+            appendLine("If the item contains a shopping list, grocery list, ingredients, packing list, or to-do checklist (including WhatsApp/chat screenshots), ALWAYS include a SAMSUNG_NOTES_LIST action with the clean item-by-item list in extra.")
             appendLine("Only include actions that are truly grounded in the item content.")
         }
 
@@ -165,7 +166,8 @@ class GeminiClient(private val context: Context) {
             mediaKind = mediaKind,
             audioMimeType = item.mimeType.ifBlank { "audio/mp4" },
         ).mapCatching { rawText ->
-            parseItemAnalysisLenient(rawText, fallbackTitle = item.title, extractedOcr = "")
+            val parsed = parseItemAnalysisLenient(rawText, fallbackTitle = item.title, extractedOcr = "")
+            ensureNotesListActionIfMissing(parsed, fallbackText = parsed.extractedText.ifBlank { item.bodyText })
         }
     }
 
@@ -176,8 +178,9 @@ class GeminiClient(private val context: Context) {
     ): Result<ItemAnalysisOutcome> {
         val systemInstruction = """
             Analyze a saved mobile screenshot or note. Return ONLY valid JSON.
-            Schema: {"title":"3-8 word title","summary":"1-2 sentence summary with exact dates/names/numbers","tags":["tag1","tag2","tag3"],"suggestedCollection":"Events|Work|Study|Travel|Receipts|Shopping|Notes|Reading List","actions":[{"type":"CALENDAR_EVENT|OPEN_URL|OPEN_MAPS|CALL_PHONE|SEND_EMAIL|COPY_CODE","label":"Short action","value":"Event title or value","extra":"YYYY-MM-DD HH:mm or location"}]}
-            Example output: {"title":"Accounting Exam — 15 Jan 09:00","summary":"Written exam for Financial and Business Accounting booked for 15 January at 09:00 with Prof. Manzi.","tags":["exam","accounting","university"],"suggestedCollection":"Events","actions":[{"type":"CALENDAR_EVENT","label":"Add exam to Calendar","value":"Financial and Business Accounting Exam","extra":"2027-01-15 09:00"}]}
+            Schema: {"title":"3-8 word title","summary":"1-2 sentence summary with exact dates/names/numbers","tags":["tag1","tag2","tag3"],"suggestedCollection":"Events|Work|Study|Travel|Receipts|Shopping|Recipes|Notes|Reading List","actions":[{"type":"CALENDAR_EVENT|SAMSUNG_NOTES_LIST|OPEN_URL|OPEN_MAPS|CALL_PHONE|SEND_EMAIL|COPY_CODE","label":"Short action","value":"List title or event title or value","extra":"Newline-separated list items for SAMSUNG_NOTES_LIST, or YYYY-MM-DD HH:mm/location for CALENDAR_EVENT"}]}
+            If the text contains a shopping list, grocery list, ingredients, packing list, or to-do list (even across WhatsApp/chat messages), ALWAYS include a SAMSUNG_NOTES_LIST action with clean newline-separated items in extra (strip chat timestamps).
+            Example output: {"title":"Grocery Shopping List","summary":"Shopping list including tagliatelle, pancetta, minced meat, sausages, carrots, celery, and tomato pulp.","tags":["shopping list","groceries"],"suggestedCollection":"Shopping","actions":[{"type":"SAMSUNG_NOTES_LIST","label":"Save list to Samsung Notes","value":"Grocery Shopping List","extra":"3 confezioni tagliatelle Conad\n1 confezione pancetta\n3 etti macinato fassona"}]}
         """.trimIndent()
 
         val prompt = buildString {
@@ -216,9 +219,12 @@ class GeminiClient(private val context: Context) {
             } else {
                 emptyList()
             }
-            val merged = parsed.copy(
-                extractedText = parsed.extractedText.ifBlank { res.extractedOcr },
-                actions = (parsed.actions + heuristicActions).distinctBy { it.type to it.value },
+            val merged = ensureNotesListActionIfMissing(
+                parsed.copy(
+                    extractedText = parsed.extractedText.ifBlank { res.extractedOcr },
+                    actions = (parsed.actions + heuristicActions).distinctBy { it.type to it.value },
+                ),
+                fallbackText = res.extractedOcr.ifBlank { item.bodyText },
             )
             ItemAnalysisOutcome(
                 analysis = merged,
@@ -394,6 +400,69 @@ class GeminiClient(private val context: Context) {
         return null
     }
 
+    private fun ensureNotesListActionIfMissing(
+        analysis: GeminiItemAnalysis,
+        fallbackText: String,
+    ): GeminiItemAnalysis {
+        val alreadyHasList = analysis.actions.any {
+            resolveActionType(it.type) == ContextualActionType.SAMSUNG_NOTES_LIST
+        }
+        if (alreadyHasList) return analysis
+
+        val hay = buildString {
+            append(analysis.title).append(' ')
+            append(analysis.summary).append(' ')
+            append(analysis.suggestedCollection).append(' ')
+            append(analysis.tags.joinToString(" ")).append(' ')
+            append(fallbackText.take(600))
+        }.lowercase()
+
+        val listKeywords = listOf(
+            "shopping list", "grocery", "groceries", "da comprare", "lista della spesa",
+            "spesa", "to-do", "todo list", "checklist", "packing list", "ingredients",
+            "ingredienti", "cose da fare", "items to buy",
+        )
+        val isListLike = analysis.suggestedCollection.equals("Shopping", ignoreCase = true) ||
+            analysis.suggestedCollection.equals("Recipes", ignoreCase = true) ||
+            listKeywords.any { hay.contains(it) }
+        if (!isListLike) return analysis
+
+        val cleanedLines = extractCleanListLines(fallbackText)
+        if (cleanedLines.size < 3) return analysis
+
+        val listTitle = analysis.title.trim().ifBlank { "Shopping List" }
+        val action = GeminiRawAction(
+            type = ContextualActionType.SAMSUNG_NOTES_LIST.name,
+            label = "Save list to Samsung Notes",
+            value = listTitle,
+            extra = cleanedLines.joinToString("\n"),
+        )
+        return analysis.copy(actions = listOf(action) + analysis.actions)
+    }
+
+    private fun extractCleanListLines(raw: String): List<String> {
+        if (raw.isBlank()) return emptyList()
+        val timeStampOnly = Regex("^\\d{1,2}[:.]\\d{2}$")
+        val trailingTime = Regex("\\s+\\d{1,2}[:.]\\d{2}\\s*$")
+        val leadingBullet = Regex("^[\\-*•☐☑✓✔\\[\\]\\s]+")
+        val headerNoise = setOf(
+            "today", "yesterday", "oggi", "ieri", "da comprare", "shopping list",
+            "grocery list", "lista della spesa", "to-do", "todo", "gallery", "screenshots",
+        )
+        return raw.lineSequence()
+            .map { it.trim().replace(trailingTime, "").replace(leadingBullet, "").trim() }
+            .filter { line ->
+                line.length in 3..140 &&
+                    !timeStampOnly.matches(line) &&
+                    line.lowercase() !in headerNoise &&
+                    !line.matches(Regex("^\\d+%?$")) &&
+                    line.any { it.isLetter() }
+            }
+            .distinct()
+            .take(40)
+            .toList()
+    }
+
     private fun stripCodeFence(raw: String): String {
         val trimmed = raw.trim()
         if (!trimmed.startsWith("```")) return trimmed
@@ -403,12 +472,18 @@ class GeminiClient(private val context: Context) {
     }
 
     companion object {
+        private fun resolveActionType(rawType: String): ContextualActionType? =
+            when (rawType.trim().uppercase()) {
+                "SAMSUNG_NOTES_LIST", "NOTES_LIST", "SAMSUNG_NOTES", "CHECKLIST", "SHOPPING_LIST", "NOTE_LIST" ->
+                    ContextualActionType.SAMSUNG_NOTES_LIST
+                else -> runCatching { ContextualActionType.valueOf(rawType.trim().uppercase()) }.getOrNull()
+            }
+
         fun mapRawActions(raw: List<GeminiRawAction>): List<ContextualAction> =
             raw.mapNotNull { r ->
                 val value = r.value.trim()
                 if (value.isBlank()) return@mapNotNull null
-                val type = runCatching { ContextualActionType.valueOf(r.type.trim().uppercase()) }.getOrNull()
-                    ?: return@mapNotNull null
+                val type = resolveActionType(r.type) ?: return@mapNotNull null
                 ContextualAction(
                     type = type,
                     label = r.label.trim().ifBlank { defaultLabelFor(type) },
@@ -419,6 +494,7 @@ class GeminiClient(private val context: Context) {
 
         private fun defaultLabelFor(type: ContextualActionType): String = when (type) {
             ContextualActionType.CALENDAR_EVENT -> "Add to Calendar"
+            ContextualActionType.SAMSUNG_NOTES_LIST -> "Save list to Samsung Notes"
             ContextualActionType.OPEN_URL -> "Open link"
             ContextualActionType.OPEN_MAPS -> "Open in Maps"
             ContextualActionType.CALL_PHONE -> "Call number"
