@@ -490,6 +490,12 @@ class GeminiClient(private val context: Context) {
             if (parsed != null && (parsed.title.isNotBlank() || parsed.summary.isNotBlank())) {
                 return parsed.copy(extractedText = parsed.extractedText.ifBlank { extractedOcr })
             }
+            // Resilient JSONObject fallback for local LLMs (e.g. Qwen 3.5 4B / Gemini Nano) that
+            // emit string entries inside "actions" or alternative keys like "url"/"text"/"title".
+            val tolerant = parseJsonObjectTolerant(slice, fallbackTitle, extractedOcr)
+            if (tolerant != null && (tolerant.title.isNotBlank() || tolerant.summary.isNotBlank())) {
+                return tolerant
+            }
         }
         // Graceful fallback if a lightweight on-device model replied with plain prose instead of JSON
         val cleanProse = unfenced.replace(Regex("\\s+"), " ").trim().take(360)
@@ -503,6 +509,60 @@ class GeminiClient(private val context: Context) {
             extractedText = extractedOcr,
         )
     }
+
+    private fun parseJsonObjectTolerant(
+        slice: String,
+        fallbackTitle: String,
+        extractedOcr: String,
+    ): GeminiItemAnalysis? = runCatching {
+        val obj = org.json.JSONObject(slice)
+        val title = obj.optString("title").trim().ifBlank { fallbackTitle }
+        val summary = obj.optString("summary").trim()
+        val extracted = obj.optString("extractedText").trim().ifBlank { extractedOcr }
+        val suggestedCollection = obj.optString("suggestedCollection").trim()
+        val tags = mutableListOf<String>()
+        obj.optJSONArray("tags")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val t = arr.optString(i).trim()
+                if (t.isNotBlank()) tags.add(t)
+            }
+        }
+        val actions = mutableListOf<GeminiRawAction>()
+        obj.optJSONArray("actions")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val elem = arr.opt(i) ?: continue
+                if (elem is org.json.JSONObject) {
+                    val type = elem.optString("type").trim()
+                    val value = elem.optString("value").trim()
+                        .ifBlank { elem.optString("url").trim() }
+                        .ifBlank { elem.optString("text").trim() }
+                        .ifBlank { elem.optString("code").trim() }
+                        .ifBlank { elem.optString("title").trim() }
+                    val label = elem.optString("label").trim()
+                        .ifBlank { elem.optString("title").trim() }
+                    val extra = elem.optString("extra").trim().ifBlank {
+                        listOf(
+                            elem.optString("date").trim(),
+                            elem.optString("time").trim(),
+                            elem.optString("location").trim(),
+                            elem.optString("description").trim(),
+                        ).filter { it.isNotBlank() }.joinToString(" · ")
+                    }
+                    if (type.isNotBlank() && value.isNotBlank()) {
+                        actions.add(GeminiRawAction(type = type, label = label, value = value, extra = extra))
+                    }
+                }
+            }
+        }
+        GeminiItemAnalysis(
+            title = title,
+            summary = summary,
+            extractedText = extracted,
+            tags = tags,
+            suggestedCollection = suggestedCollection,
+            actions = actions,
+        )
+    }.getOrNull()
 
     private fun resolveShareableMediaUri(item: CollectionItem): Uri? {
         if (item.localMediaPath.isNotBlank()) {

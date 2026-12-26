@@ -400,8 +400,8 @@ private fun BixbyStyleVoiceRecorderOverlay(
         label = "wave_phase",
     )
     val glowPulse by infinite.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 1.15f,
+        initialValue = 0.92f,
+        targetValue = 1.06f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 1200, easing = OneUiEasing.Default),
             repeatMode = RepeatMode.Reverse,
@@ -409,7 +409,8 @@ private fun BixbyStyleVoiceRecorderOverlay(
         label = "glow_pulse",
     )
     val slideEasing = remember { CubicBezierEasing(0.22f, 0.5f, 0f, 1f) }
-    val pillBg = if (c.isDark) Color(0xF01C2029) else Color(0xF5FCFDFF) // ONEUI-OK: floating frosted voice pill
+    val pillBg = if (c.isDark) Color(0xEB1C2029) else Color(0xEBFCFDFF) // ONEUI-OK: floating frosted voice pill
+    val scrimColor = if (c.isDark) Color(0x52000000) else Color(0x2810141E) // ONEUI-OK: Bixby full-screen cool gray dim scrim
 
     val timerText = remember(elapsedSec, language) {
         val mm = elapsedSec / 60L
@@ -428,39 +429,67 @@ private fun BixbyStyleVoiceRecorderOverlay(
             ),
         contentAlignment = Alignment.BottomCenter,
     ) {
+        // Full-screen dim scrim + U-shaped ambient bottom/edge Bixby aura drawn on fillMaxSize()
+        // so the gradient feathers seamlessly into the scrim with ZERO hard horizontal cutoff.
         AnimatedVisibility(
             visible = visible,
-            enter = fadeIn(tween(OneUiDuration.Default)),
-            exit = fadeOut(tween(150)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(260.dp)
-                .align(Alignment.BottomCenter),
+            enter = fadeIn(tween(OneUiDuration.PushEnter, easing = OneUiEasing.Default)),
+            exit = fadeOut(tween(OneUiDuration.PopupExit)),
+            modifier = Modifier.fillMaxSize(),
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
-                val intensity = (0.38f + rmsLevel * 0.24f) * glowPulse
+                val calmIntensity = ((0.30f + rmsLevel * 0.14f) * glowPulse).coerceIn(0.24f, 0.48f)
+
+                // 1. Uniform full-screen cool-gray dimming scrim (~15-18% darkening on light mode)
+                drawRect(color = scrimColor)
+
+                // 2. Soft vertical bottom wash sweeping smoothly into the lower ~35-40% of viewport
                 drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color(0xFF4C9BFF).copy(alpha = intensity.coerceIn(0f, 0.65f)), // ONEUI-OK: voice overlay aurora
-                            Color(0xFF6B8BFF).copy(alpha = (intensity * 0.48f).coerceIn(0f, 0.35f)), // ONEUI-OK: voice overlay aurora
-                            Color.Transparent,
-                        ),
-                        center = Offset(w * 0.22f, h * 0.96f),
-                        radius = w * 0.78f,
+                    brush = Brush.verticalGradient(
+                        0.00f to Color.Transparent,
+                        0.56f to Color.Transparent,
+                        0.76f to Color(0xFF8FA8FF).copy(alpha = (calmIntensity * 0.22f)), // ONEUI-OK: Bixby ambient aura
+                        0.90f to Color(0xFFA894FF).copy(alpha = (calmIntensity * 0.46f)), // ONEUI-OK: Bixby ambient aura
+                        1.00f to Color(0xFF9AB4FF).copy(alpha = (calmIntensity * 0.62f)), // ONEUI-OK: Bixby ambient aura
+                        startY = 0f,
+                        endY = h,
                     ),
                 )
+
+                // 3. Left & bottom-left periwinkle / sky-blue lobe (curves higher up the left edge)
                 drawRect(
                     brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color(0xFFA68BFF).copy(alpha = (intensity * 0.85f).coerceIn(0f, 0.55f)), // ONEUI-OK: voice overlay aurora
-                            Color(0xFFE09BFF).copy(alpha = (intensity * 0.36f).coerceIn(0f, 0.28f)), // ONEUI-OK: voice overlay aurora
-                            Color.Transparent,
-                        ),
-                        center = Offset(w * 0.80f, h * 0.96f),
-                        radius = w * 0.74f,
+                        0.00f to Color(0xFF5C9EFF).copy(alpha = (calmIntensity * 0.95f).coerceIn(0f, 0.56f)), // ONEUI-OK: Bixby periwinkle blue
+                        0.45f to Color(0xFF7AAEFF).copy(alpha = (calmIntensity * 0.48f).coerceIn(0f, 0.30f)), // ONEUI-OK: Bixby periwinkle blue
+                        0.80f to Color(0xFF7AAEFF).copy(alpha = (calmIntensity * 0.12f).coerceIn(0f, 0.10f)), // ONEUI-OK: Bixby periwinkle blue
+                        1.00f to Color.Transparent,
+                        center = Offset(w * 0.08f, h * 0.93f),
+                        radius = (h * 0.38f).coerceAtLeast(w * 0.65f),
+                    ),
+                )
+
+                // 4. Center soft violet / lavender blend behind the pill
+                drawRect(
+                    brush = Brush.radialGradient(
+                        0.00f to Color(0xFFA68CFF).copy(alpha = (calmIntensity * 0.80f).coerceIn(0f, 0.46f)), // ONEUI-OK: Bixby lavender
+                        0.50f to Color(0xFFB69BFF).copy(alpha = (calmIntensity * 0.34f).coerceIn(0f, 0.22f)), // ONEUI-OK: Bixby lavender
+                        1.00f to Color.Transparent,
+                        center = Offset(w * 0.50f, h * 0.97f),
+                        radius = (h * 0.32f).coerceAtLeast(w * 0.58f),
+                    ),
+                )
+
+                // 5. Lower-right & right-edge warm peach / pale coral lobe (curves higher up the right edge)
+                drawRect(
+                    brush = Brush.radialGradient(
+                        0.00f to Color(0xFFF5A6B8).copy(alpha = (calmIntensity * 0.85f).coerceIn(0f, 0.48f)), // ONEUI-OK: Bixby warm peach/coral
+                        0.45f to Color(0xFFF8B9A6).copy(alpha = (calmIntensity * 0.42f).coerceIn(0f, 0.26f)), // ONEUI-OK: Bixby warm peach/coral
+                        0.80f to Color(0xFFE6A8D7).copy(alpha = (calmIntensity * 0.10f).coerceIn(0f, 0.09f)), // ONEUI-OK: Bixby warm peach/coral
+                        1.00f to Color.Transparent,
+                        center = Offset(w * 0.92f, h * 0.93f),
+                        radius = (h * 0.38f).coerceAtLeast(w * 0.65f),
                     ),
                 )
             }
@@ -468,23 +497,23 @@ private fun BixbyStyleVoiceRecorderOverlay(
 
         AnimatedVisibility(
             visible = visible,
-            enter = slideInVertically(tween(300, easing = slideEasing)) { it / 2 } + fadeIn(tween(200)),
-            exit = slideOutVertically(tween(150)) { it / 2 } + fadeOut(tween(150)),
+            enter = slideInVertically(tween(OneUiDuration.Dialog, easing = slideEasing)) { it / 2 } + fadeIn(tween(OneUiDuration.PopupAlpha)),
+            exit = slideOutVertically(tween(OneUiDuration.PopupExit)) { it / 2 } + fadeOut(tween(OneUiDuration.PopupExit)),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(horizontal = 22.dp, vertical = 18.dp),
+                .padding(horizontal = 20.dp, vertical = 18.dp),
         ) {
-            val pillShape = RoundedCornerShape(32.dp)
+            val pillShape = CircleShape
             Column(
                 modifier = Modifier
                     .widthIn(max = 520.dp)
                     .fillMaxWidth()
                     .shadow(
-                        elevation = 14.dp,
+                        elevation = 12.dp,
                         shape = pillShape,
-                        ambientColor = Color(0x2A1846B8),
-                        spotColor = Color(0x2A1846B8),
+                        ambientColor = Color(0x221846B8),
+                        spotColor = Color(0x221846B8),
                     )
                     .clip(pillShape)
                     .background(pillBg)
@@ -570,15 +599,15 @@ private fun BixbyStyleVoiceRecorderOverlay(
                         horizontalArrangement = Arrangement.spacedBy(3.5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val barColors = listOf(
-                            Color(0xFF4B9BFF), // ONEUI-OK: Bixby blue equalizer
-                            Color(0xFF2B74F6), // ONEUI-OK: Bixby blue equalizer
-                            Color(0xFF3E68F5), // ONEUI-OK: Bixby blue equalizer
-                            Color(0xFF5BA8FF), // ONEUI-OK: Bixby blue equalizer
+                        val barGradients = listOf(
+                            Brush.verticalGradient(listOf(Color(0xFF66B3FF), Color(0xFF3E78F6))), // ONEUI-OK: Bixby blue-periwinkle equalizer
+                            Brush.verticalGradient(listOf(Color(0xFF5AA6FF), Color(0xFF2B6CF6))), // ONEUI-OK: Bixby blue-periwinkle equalizer
+                            Brush.verticalGradient(listOf(Color(0xFF6A9EFF), Color(0xFF476DF5))), // ONEUI-OK: Bixby blue-periwinkle equalizer
+                            Brush.verticalGradient(listOf(Color(0xFF7EB5FF), Color(0xFF567DF6))), // ONEUI-OK: Bixby blue-periwinkle equalizer
                         )
                         val barOffsets = listOf(0f, 1.3f, 2.6f, 3.9f)
                         val barWeights = listOf(0.68f, 1.0f, 0.88f, 0.62f)
-                        barColors.forEachIndexed { idx, color ->
+                        barGradients.forEachIndexed { idx, brush ->
                             val oscillation = if (isRecording) {
                                 (0.5f + 0.5f * sin(wavePhase + barOffsets[idx])).toFloat()
                             } else {
@@ -596,7 +625,7 @@ private fun BixbyStyleVoiceRecorderOverlay(
                                     .width(3.5.dp)
                                     .height(animatedHeight)
                                     .clip(CircleShape)
-                                    .background(color),
+                                    .background(brush),
                             )
                         }
                     }
