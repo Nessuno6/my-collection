@@ -625,7 +625,7 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch {
             val sec = (durationMs / 1000L).coerceAtLeast(1L)
             val mode = prefs.captureAnalysisMode
-            val canAnalyze = gemini.canAnalyze()
+            val canAnalyze = gemini.canAnalyzeForMode(mode)
             val item = CollectionItem(
                 id = "item_${UUID.randomUUID().toString().take(12)}",
                 type = ItemType.VOICE,
@@ -641,10 +641,31 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
             refreshAll()
             triggerCaptureRipple()
             if (canAnalyze && mode == CaptureAnalysisMode.OVERNIGHT) {
-                OvernightAnalysisScheduler.enqueuePendingOvernightBatch(ctx)
-                showToast("Voice memo saved · will analyze overnight")
+                showToast("Voice memo saved · transcribing on phone, analyzing overnight")
+                viewModelScope.launch(Dispatchers.IO) {
+                    gemini.transcribeVoiceItemOnPhone(item).onSuccess { transcript ->
+                        val cleanTitle = transcript.lines().firstOrNull()?.trim()?.take(64).orEmpty().ifBlank { item.title }
+                        val heuristicActions = CaptureHelper.extractHeuristicActions(transcript, "")
+                        db.upsertItem(
+                            item.copy(
+                                title = cleanTitle,
+                                bodyText = transcript,
+                                contextualActions = heuristicActions,
+                                updatedAtMs = System.currentTimeMillis(),
+                            ),
+                        )
+                        refreshAll()
+                    }
+                    OvernightAnalysisScheduler.enqueuePendingOvernightBatch(ctx)
+                }
             } else if (canAnalyze) {
-                showToast("Voice memo saved")
+                showToast(
+                    if (mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD) {
+                        "Voice memo saved · transcribing on phone & offloading analysis"
+                    } else {
+                        "Voice memo saved · transcribing on phone"
+                    },
+                )
                 analyzeItemWithGemini(item.id, quiet = true)
             } else {
                 showToast("Voice memo saved")
@@ -664,7 +685,13 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
         engineOverride: AnalysisEnginePreference? = null,
     ) {
         viewModelScope.launch {
-            if (!gemini.canAnalyze()) {
+            val effectiveMode = when (engineOverride) {
+                AnalysisEnginePreference.PEER_OFFLOAD_ONLY -> CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD
+                AnalysisEnginePreference.ON_DEVICE_ONLY -> CaptureAnalysisMode.IMMEDIATE_ON_DEVICE
+                AnalysisEnginePreference.CLOUD_PREFERRED -> CaptureAnalysisMode.IMMEDIATE_API
+                else -> prefs.captureAnalysisMode
+            }
+            if (!gemini.canAnalyzeForMode(effectiveMode)) {
                 if (!quiet) showToast("Connect System Intelligence or enable a model in Settings first")
                 return@launch
             }

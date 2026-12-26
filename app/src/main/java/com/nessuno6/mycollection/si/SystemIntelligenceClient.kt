@@ -315,6 +315,40 @@ class SystemIntelligenceClient(private val context: Context) {
     }
 
     /**
+     * Transcribes a recorded voice note strictly ON THE PHONE using the Whisper Base INT8 model
+     * hosted inside System Intelligence (zero transcription models live inside My Collection).
+     */
+    suspend fun transcribeAudio(mediaUri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        if (!isInstalled()) {
+            return@withContext Result.failure(IllegalStateException("System Intelligence is not installed"))
+        }
+        if (!hasRuntimePermission()) {
+            return@withContext Result.failure(SecurityException("Connect System Intelligence in Settings first"))
+        }
+        runCatching {
+            runCatching {
+                context.grantUriPermission(PACKAGE_NAME, mediaUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val extras = Bundle().apply {
+                putString("media_uri", mediaUri.toString())
+            }
+            val bundle = context.contentResolver.call(
+                Uri.parse("content://$AUTHORITY"),
+                METHOD_TRANSCRIBE_AUDIO,
+                mediaUri.toString(),
+                extras,
+            ) ?: throw IllegalStateException("No response from System Intelligence transcriber")
+            val ok = bundle.getBoolean("ok", false)
+            val transcript = bundle.getString("transcript").orEmpty().trim()
+            if (!ok || transcript.isBlank()) {
+                val err = bundle.getString("error").orEmpty().ifBlank { "Unable to transcribe voice recording" }
+                throw IllegalStateException(err)
+            }
+            transcript
+        }
+    }
+
+    /**
      * Runs an on-device prompt (with optional image URI for on-device OCR + multimodal AICore)
      * through System Intelligence's local LLM, or offloads the OCR text to a charging paired device
      * via Better Ecosystem Services when [preferPeerOffload] is true.
@@ -516,6 +550,7 @@ class SystemIntelligenceClient(private val context: Context) {
         const val PERMISSION_ACCESS_INDEXED_FILES =
             "com.nessuno6.systemintelligence.permission.ACCESS_INDEXED_FILES"
         const val METHOD_LOCAL_LLM_STATUS = "local_llm_status"
+        const val METHOD_TRANSCRIBE_AUDIO = "transcribe_audio"
         const val METHOD_RUN_LOCAL_LLM = "run_local_llm"
         const val METHOD_PEER_OFFLOAD_STATUS = "peer_offload_status"
         const val METHOD_PROPOSE_ACTIONS = "propose_actions"

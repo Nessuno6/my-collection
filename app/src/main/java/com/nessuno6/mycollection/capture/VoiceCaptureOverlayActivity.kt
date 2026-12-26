@@ -1,15 +1,13 @@
 package com.nessuno6.mycollection.capture
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -54,6 +52,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -90,32 +89,50 @@ import com.nessuno6.mycollection.ui.AppLanguage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.io.File
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.sin
 
 /**
- * Translucent Bixby-style floating bottom voice capture overlay.
- * - Transcribes speech strictly ON-DEVICE via Android's on-device SpeechRecognizer
- * - Saves the transcribed voice note to My Collection
- * - Schedules OFF-DEVICE Cloud Gemini analysis (title, summary, tags, collection, actions)
+ * Translucent Bixby-style floating bottom voice recorder overlay.
+ *
+ * - Simply records lightweight 16 kHz mono AAC (.m4a) audio (no SpeechRecognizer, zero ML models in My Collection).
+ * - When you finish recording, saves the clip into My Collection and hands it to System Intelligence
+ *   for on-phone Whisper transcription, then offloads analysis of the transcript to your charging paired
+ *   device (or follows My Collection's explicit fallback rules if no peer is charging).
  */
 class VoiceCaptureOverlayActivity : ComponentActivity() {
 
-    private var speechRecognizer: SpeechRecognizer? = null
+    private var recorder: MediaRecorder? = null
+    private var outputFile: File? = null
+    private var recordingStartedAtMs: Long = 0L
     private val mainHandler = Handler(Looper.getMainLooper())
     private var hasFinished = false
 
-    private var liveTranscript by mutableStateOf("")
-    private var rmsNormalized by mutableFloatStateOf(0.12f)
-    private var isListening by mutableStateOf(false)
+    private var elapsedSec by mutableLongStateOf(0L)
+    private var rmsNormalized by mutableFloatStateOf(0.22f)
+    private var isRecording by mutableStateOf(false)
     private var overlayVisible by mutableStateOf(false)
     private var appLanguage by mutableStateOf(AppLanguage.ENGLISH)
+
+    private val ampTicker = object : Runnable {
+        override fun run() {
+            if (!isRecording || hasFinished) return
+            val rec = recorder ?: return
+            val amp = runCatching { rec.maxAmplitude }.getOrDefault(0)
+            val norm = (amp / 14000f).coerceIn(0.20f, 1f)
+            rmsNormalized = rmsNormalized * 0.45f + norm * 0.55f
+            elapsedSec = ((SystemClock.elapsedRealtime() - recordingStartedAtMs) / 1000L).coerceAtLeast(0L)
+            mainHandler.postDelayed(this, 70L)
+        }
+    }
 
     private val audioPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
-            startOnDeviceRecognition()
+            startAudioRecording()
         } else {
             val msg = if (appLanguage == AppLanguage.ITALIAN) {
                 "Serve il permesso microfono per le note vocali"
@@ -135,229 +152,152 @@ class VoiceCaptureOverlayActivity : ComponentActivity() {
         setContent {
             OneUiTheme {
                 LaunchedEffect(Unit) { overlayVisible = true }
-                BixbyStyleVoiceOverlay(
+                BixbyStyleVoiceRecorderOverlay(
                     visible = overlayVisible,
                     language = appLanguage,
-                    transcript = liveTranscript,
+                    elapsedSec = elapsedSec,
                     rmsLevel = rmsNormalized,
-                    isListening = isListening,
-                    onSaveNow = { finishAndSaveTranscript() },
+                    isRecording = isRecording,
+                    onSaveNow = { finishAndSaveRecording() },
                     onCancel = { cancelAndDismiss() },
                 )
             }
         }
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            startOnDeviceRecognition()
+            startAudioRecording()
         } else {
             audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
-    private fun startOnDeviceRecognition(tier: Int = 0) {
-        releaseRecognizer()
-        val useOnDeviceApi = tier <= 1 &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
-        val recognizer = runCatching {
-            if (useOnDeviceApi) {
-                SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+    private fun startAudioRecording() {
+        stopAndReleaseRecorder(deleteFile = true)
+        val started = runCatching {
+            val dir = File(filesDir, "media").apply { mkdirs() }
+            val out = File(dir, "voice_${UUID.randomUUID().toString().take(12)}.m4a")
+            val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(this)
             } else {
-                SpeechRecognizer.createSpeechRecognizer(this)
+                @Suppress("DEPRECATION")
+                MediaRecorder()
             }
-        }.getOrNull()
+            mr.setAudioSource(MediaRecorder.AudioSource.MIC)
+            mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            mr.setAudioChannels(1)
+            mr.setAudioSamplingRate(16_000)
+            mr.setAudioEncodingBitRate(64_000)
+            mr.setOutputFile(out.absolutePath)
+            mr.prepare()
+            mr.start()
 
-        if (recognizer == null) {
-            if (tier < 2) {
-                mainHandler.post { startOnDeviceRecognition(tier + 1) }
+            recorder = mr
+            outputFile = out
+            recordingStartedAtMs = SystemClock.elapsedRealtime()
+            elapsedSec = 0L
+            isRecording = true
+            mainHandler.post(ampTicker)
+            true
+        }.getOrDefault(false)
+
+        if (!started) {
+            stopAndReleaseRecorder(deleteFile = true)
+            val msg = if (appLanguage == AppLanguage.ITALIAN) {
+                "Impossibile avviare il microfono"
             } else {
-                val msg = if (appLanguage == AppLanguage.ITALIAN) {
-                    "Riconoscimento vocale sul dispositivo non disponibile"
-                } else {
-                    "On-device speech recognition is unavailable"
-                }
-                Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
-                dismissSmoothly()
+                "Unable to start microphone"
             }
-            return
-        }
-
-        speechRecognizer = recognizer
-        recognizer.setRecognitionListener(
-            object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {
-                    isListening = true
-                }
-
-                override fun onBeginningOfSpeech() {
-                    isListening = true
-                }
-
-                override fun onRmsChanged(rmsdB: Float) {
-                    val norm = ((rmsdB + 2f) / 12f).coerceIn(0.18f, 1f)
-                    rmsNormalized = rmsNormalized * 0.45f + norm * 0.55f
-                }
-
-                override fun onBufferReceived(buffer: ByteArray?) = Unit
-
-                override fun onEndOfSpeech() {
-                    isListening = false
-                    rmsNormalized = 0.2f
-                }
-
-                override fun onError(error: Int) {
-                    isListening = false
-                    rmsNormalized = 0.15f
-                    if (hasFinished) return
-                    val retryable = error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
-                        error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
-                        error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED ||
-                        error == SpeechRecognizer.ERROR_CLIENT ||
-                        error == SpeechRecognizer.ERROR_AUDIO
-                    if (retryable && tier < 2) {
-                        mainHandler.post { startOnDeviceRecognition(tier + 1) }
-                        return
-                    }
-                    val partial = liveTranscript.trim()
-                    if (partial.isNotBlank()) {
-                        persistAndAnalyzeOffDevice(partial)
-                    } else if (error == SpeechRecognizer.ERROR_NO_MATCH ||
-                        error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
-                    ) {
-                        val msg = if (appLanguage == AppLanguage.ITALIAN) {
-                            "Nessuna voce rilevata"
-                        } else {
-                            "Didn't catch anything"
-                        }
-                        Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
-                        dismissSmoothly()
-                    } else {
-                        dismissSmoothly()
-                    }
-                }
-
-                override fun onResults(results: Bundle?) {
-                    isListening = false
-                    val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-                    val finalText = matches.firstOrNull()?.trim().orEmpty().ifBlank { liveTranscript.trim() }
-                    if (finalText.isNotBlank()) {
-                        liveTranscript = finalText
-                        persistAndAnalyzeOffDevice(finalText)
-                    } else {
-                        dismissSmoothly()
-                    }
-                }
-
-                override fun onPartialResults(partialResults: Bundle?) {
-                    val partial = partialResults
-                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull()
-                        ?.trim()
-                        .orEmpty()
-                    if (partial.isNotBlank()) {
-                        liveTranscript = partial
-                    }
-                }
-
-                override fun onEvent(eventType: Int, params: Bundle?) = Unit
-            },
-        )
-
-        val defaultLocaleTag = java.util.Locale.getDefault().toLanguageTag()
-        val localeTag = when {
-            appLanguage == AppLanguage.ITALIAN -> "it-IT"
-            defaultLocaleTag.startsWith("en", ignoreCase = true) -> defaultLocaleTag
-            else -> "en-GB"
-        }
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            if (tier != 1) {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
-            }
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            if (tier <= 1) {
-                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-            }
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
-        }
-        runCatching {
-            recognizer.startListening(intent)
-            isListening = true
-        }.onFailure {
-            if (tier < 2) {
-                startOnDeviceRecognition(tier + 1)
-            } else {
-                dismissSmoothly()
-            }
+            Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
+            dismissSmoothly()
         }
     }
 
-    private fun finishAndSaveTranscript() {
-        if (hasFinished) return
-        val current = liveTranscript.trim()
-        if (current.isNotBlank()) {
-            persistAndAnalyzeOffDevice(current)
-        } else {
-            runCatching { speechRecognizer?.stopListening() }
-            mainHandler.postDelayed({
-                if (!hasFinished) {
-                    val latest = liveTranscript.trim()
-                    if (latest.isNotBlank()) {
-                        persistAndAnalyzeOffDevice(latest)
-                    } else {
-                        dismissSmoothly()
-                    }
-                }
-            }, 350L)
-        }
-    }
-
-    private fun persistAndAnalyzeOffDevice(transcript: String) {
+    private fun finishAndSaveRecording() {
         if (hasFinished) return
         hasFinished = true
-        releaseRecognizer()
+        isRecording = false
+        mainHandler.removeCallbacks(ampTicker)
+
+        val elapsedMs = (SystemClock.elapsedRealtime() - recordingStartedAtMs).coerceAtLeast(0L)
+        val file = outputFile
+        val rec = recorder
+        recorder = null
+        outputFile = null
+
+        val stoppedOk = runCatching {
+            rec?.stop()
+            rec?.release()
+            true
+        }.getOrElse {
+            runCatching { rec?.release() }
+            false
+        }
+
+        if (!stoppedOk || file == null || !file.exists() || file.length() <= 1024L || elapsedMs < 350L) {
+            runCatching { file?.delete() }
+            val msg = if (appLanguage == AppLanguage.ITALIAN) {
+                "Registrazione troppo breve"
+            } else {
+                "Recording too short"
+            }
+            Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
+            dismissSmoothly()
+            return
+        }
 
         val appCtx = applicationContext
         val lang = appLanguage
         CoroutineScope(Dispatchers.IO).launch {
+            val prefs = CollectionPreferences(appCtx)
+            val mode = prefs.captureAnalysisMode
             val itemId = "item_${UUID.randomUUID().toString().take(12)}"
-            val cleanTitle = transcript.lines().firstOrNull()?.trim()?.take(64).orEmpty().ifBlank {
-                if (lang == AppLanguage.ITALIAN) "Nota vocale" else "Voice note"
-            }
-            val heuristicActions = CaptureHelper.extractHeuristicActions(transcript, "")
             val gemini = GeminiClient(appCtx)
-            val canAnalyze = gemini.canAnalyze()
+            val canRunAi = gemini.canAnalyzeForMode(mode)
+            val label = if (lang == AppLanguage.ITALIAN) "Nota vocale" else "Voice note"
 
             val item = CollectionItem(
                 id = itemId,
                 type = ItemType.VOICE,
-                title = cleanTitle,
-                bodyText = transcript,
-                sourceAppName = if (lang == AppLanguage.ITALIAN) "Nota vocale" else "Voice note",
-                contextualActions = heuristicActions,
-                aiStatus = if (canAnalyze) AiStatus.PENDING else AiStatus.LOCAL_ONLY,
+                title = label,
+                sourceAppName = label,
+                localMediaPath = file.absolutePath,
+                mimeType = "audio/mp4",
+                audioDurationMs = elapsedMs,
+                aiStatus = if (canRunAi) AiStatus.PENDING else AiStatus.LOCAL_ONLY,
             )
             CollectionDatabase.getInstance(appCtx).upsertItem(item)
 
-            // Transcription ran ON-DEVICE; schedule OFF-DEVICE Cloud Gemini analysis
-            if (canAnalyze) {
+            if (canRunAi) {
                 val work = OneTimeWorkRequestBuilder<ShortcutAnalyzeWorker>()
                     .setInputData(
                         Data.Builder()
                             .putString(ShortcutAnalyzeWorker.KEY_ITEM_ID, itemId)
-                            .putString(ShortcutAnalyzeWorker.KEY_MODE, CaptureAnalysisMode.IMMEDIATE_API.key)
+                            .putString(ShortcutAnalyzeWorker.KEY_MODE, mode.key)
+                            .putBoolean(ShortcutAnalyzeWorker.KEY_TRANSCRIBE_ONLY, mode == CaptureAnalysisMode.OVERNIGHT)
                             .build(),
                     )
                     .build()
                 WorkManager.getInstance(appCtx).enqueue(work)
+                if (mode == CaptureAnalysisMode.OVERNIGHT) {
+                    OvernightAnalysisScheduler.enqueuePendingOvernightBatch(appCtx)
+                }
             }
 
             val toastMsg = if (lang == AppLanguage.ITALIAN) {
-                if (canAnalyze) "Nota vocale salvata · Analisi in corso" else "Nota vocale salvata"
+                when {
+                    !canRunAi -> "Nota vocale salvata"
+                    mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD -> "Nota vocale salvata · Trascrizione sul telefono e analisi sull'altro dispositivo"
+                    mode == CaptureAnalysisMode.OVERNIGHT -> "Nota vocale salvata · Trascrizione sul telefono, analisi notturna"
+                    else -> "Nota vocale salvata · Trascrizione in corso"
+                }
             } else {
-                if (canAnalyze) "Voice note saved · Analysing" else "Voice note saved"
+                when {
+                    !canRunAi -> "Voice note saved"
+                    mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD -> "Voice note saved · Transcribing on phone & offloading analysis"
+                    mode == CaptureAnalysisMode.OVERNIGHT -> "Voice note saved · Transcribing on phone, analyzing overnight"
+                    else -> "Voice note saved · Transcribing on phone"
+                }
             }
             mainHandler.post {
                 Toast.makeText(appCtx, toastMsg, Toast.LENGTH_SHORT).show()
@@ -369,8 +309,23 @@ class VoiceCaptureOverlayActivity : ComponentActivity() {
     private fun cancelAndDismiss() {
         if (hasFinished) return
         hasFinished = true
-        releaseRecognizer()
+        isRecording = false
+        mainHandler.removeCallbacks(ampTicker)
+        stopAndReleaseRecorder(deleteFile = true)
         dismissSmoothly()
+    }
+
+    private fun stopAndReleaseRecorder(deleteFile: Boolean) {
+        val rec = recorder
+        recorder = null
+        if (rec != null) {
+            runCatching { rec.stop() }
+            runCatching { rec.release() }
+        }
+        if (deleteFile) {
+            runCatching { outputFile?.delete() }
+            outputFile = null
+        }
     }
 
     private fun dismissSmoothly() {
@@ -388,17 +343,11 @@ class VoiceCaptureOverlayActivity : ComponentActivity() {
         }, 180L)
     }
 
-    private fun releaseRecognizer() {
-        runCatching {
-            speechRecognizer?.cancel()
-            speechRecognizer?.destroy()
-        }
-        speechRecognizer = null
-    }
-
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
-        releaseRecognizer()
+        if (!hasFinished) {
+            stopAndReleaseRecorder(deleteFile = true)
+        }
         super.onDestroy()
     }
 
@@ -408,12 +357,12 @@ class VoiceCaptureOverlayActivity : ComponentActivity() {
 }
 
 @Composable
-private fun BixbyStyleVoiceOverlay(
+private fun BixbyStyleVoiceRecorderOverlay(
     visible: Boolean,
     language: AppLanguage,
-    transcript: String,
+    elapsedSec: Long,
     rmsLevel: Float,
-    isListening: Boolean,
+    isRecording: Boolean,
     onSaveNow: () -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -440,6 +389,13 @@ private fun BixbyStyleVoiceOverlay(
     val slideEasing = remember { CubicBezierEasing(0.22f, 0.5f, 0f, 1f) }
     val pillBg = if (c.isDark) Color(0xF01C2029) else Color(0xF5FCFDFF) // ONEUI-OK: floating frosted voice pill
 
+    val timerText = remember(elapsedSec, language) {
+        val mm = elapsedSec / 60L
+        val ss = elapsedSec % 60L
+        val prefix = if (language == AppLanguage.ITALIAN) "Registrazione" else "Recording"
+        String.format(Locale.US, "%s · %02d:%02d", prefix, mm, ss)
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -450,7 +406,6 @@ private fun BixbyStyleVoiceOverlay(
             ),
         contentAlignment = Alignment.BottomCenter,
     ) {
-        // Soft Bixby-style luminous aurora wash rising from the bottom edge of the screen
         AnimatedVisibility(
             visible = visible,
             enter = fadeIn(tween(OneUiDuration.Default)),
@@ -464,7 +419,6 @@ private fun BixbyStyleVoiceOverlay(
                 val w = size.width
                 val h = size.height
                 val intensity = (0.38f + rmsLevel * 0.24f) * glowPulse
-                // Left sky-blue luminous mist
                 drawRect(
                     brush = Brush.radialGradient(
                         colors = listOf(
@@ -476,7 +430,6 @@ private fun BixbyStyleVoiceOverlay(
                         radius = w * 0.78f,
                     ),
                 )
-                // Right lavender-blue luminous mist (matches Bixby screenshot bottom aura)
                 drawRect(
                     brush = Brush.radialGradient(
                         colors = listOf(
@@ -491,7 +444,6 @@ private fun BixbyStyleVoiceOverlay(
             }
         }
 
-        // Floating Bixby-style bottom capsule pill
         AnimatedVisibility(
             visible = visible,
             enter = slideInVertically(tween(300, easing = slideEasing)) { it / 2 } + fadeIn(tween(200)),
@@ -517,12 +469,11 @@ private fun BixbyStyleVoiceOverlay(
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClick = {}, // consume clicks inside pill
+                        onClick = {},
                     )
                     .padding(top = 6.dp, bottom = 12.dp, start = 16.dp, end = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                // Subtle top grab-handle bar (matching Bixby screenshot)
                 Box(
                     modifier = Modifier
                         .width(28.dp)
@@ -536,7 +487,6 @@ private fun BixbyStyleVoiceOverlay(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // Left: New My Collection 3D blue cube icon
                     Image(
                         painter = painterResource(R.drawable.ic_launcher_mc_badge),
                         contentDescription = "My Collection",
@@ -545,48 +495,51 @@ private fun BixbyStyleVoiceOverlay(
 
                     Spacer(Modifier.width(12.dp))
 
-                    // Center: Live on-device transcript or "Listening..." prompt
-                    val placeholder = if (language == AppLanguage.ITALIAN) {
-                        "In ascolto..."
-                    } else {
-                        "Listening..."
-                    }
                     Text(
-                        text = transcript.ifBlank { placeholder },
-                        style = OneUi.type.listPrimary.copy(
-                            fontWeight = if (transcript.isNotBlank()) FontWeight.Medium else FontWeight.Normal,
-                        ),
-                        color = if (transcript.isNotBlank()) c.onSurface else c.onSurfaceVariant,
-                        maxLines = 3,
+                        text = timerText,
+                        style = OneUi.type.listPrimary.copy(fontWeight = FontWeight.Medium),
+                        color = c.onSurface,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
 
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(8.dp))
 
-                    // Right action: Check/Save (when text exists) or Cancel
                     Box(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(CircleShape)
-                            .recoilClickable(RecoilKind.Button, CircleShape) {
-                                if (transcript.isNotBlank()) onSaveNow() else onCancel()
-                            },
+                            .recoilClickable(RecoilKind.Button, CircleShape, onClick = onCancel),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            painter = painterResource(
-                                if (transcript.isNotBlank()) R.drawable.mc_ic_check else R.drawable.mc_ic_close,
-                            ),
-                            contentDescription = if (transcript.isNotBlank()) "Save" else "Cancel",
-                            tint = if (transcript.isNotBlank()) c.accent else c.onSurfaceVariant,
+                            painter = painterResource(R.drawable.mc_ic_close),
+                            contentDescription = "Cancel",
+                            tint = c.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+
+                    Spacer(Modifier.width(2.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .recoilClickable(RecoilKind.Button, CircleShape, onClick = onSaveNow),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.mc_ic_check),
+                            contentDescription = "Save",
+                            tint = c.accent,
                             modifier = Modifier.size(20.dp),
                         )
                     }
 
                     Spacer(Modifier.width(4.dp))
 
-                    // Right: 4 animated blue Bixby equalizer bars (tap to finish & save)
                     Row(
                         modifier = Modifier
                             .clip(CircleShape)
@@ -604,7 +557,7 @@ private fun BixbyStyleVoiceOverlay(
                         val barOffsets = listOf(0f, 1.3f, 2.6f, 3.9f)
                         val barWeights = listOf(0.68f, 1.0f, 0.88f, 0.62f)
                         barColors.forEachIndexed { idx, color ->
-                            val oscillation = if (isListening) {
+                            val oscillation = if (isRecording) {
                                 (0.5f + 0.5f * sin(wavePhase + barOffsets[idx])).toFloat()
                             } else {
                                 0.2f

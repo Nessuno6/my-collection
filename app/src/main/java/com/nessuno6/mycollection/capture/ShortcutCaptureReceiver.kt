@@ -82,7 +82,7 @@ class ShortcutCaptureReceiver : BroadcastReceiver() {
                     val prefs = CollectionPreferences(appCtx)
                     val mode = prefs.captureAnalysisMode
                     val gemini = GeminiClient(appCtx)
-                    val canRunAi = gemini.canAnalyze()
+                    val canRunAi = gemini.canAnalyzeForMode(mode)
                     val resolvedMime = copied.second.ifBlank { "image/png" }
 
                     // Resolve URL from browser address bar, YouTube video, or Reddit post
@@ -190,7 +190,7 @@ class ShortcutCaptureReceiver : BroadcastReceiver() {
                     )
                     val itemId = "item_${UUID.randomUUID().toString().take(12)}"
                     val gemini = GeminiClient(appCtx)
-                    val canRunAi = gemini.canAnalyze()
+                    val canRunAi = gemini.canAnalyzeForMode(mode)
                     val label = if (lang == com.nessuno6.mycollection.ui.AppLanguage.ITALIAN) "Nota vocale" else "Voice note"
 
                     val item = CollectionItem(
@@ -205,21 +205,25 @@ class ShortcutCaptureReceiver : BroadcastReceiver() {
                     )
                     CollectionDatabase.getInstance(appCtx).upsertItem(item)
 
-                    // Transcribes on-device via Whisper Base INT8 (Italian/English) in System Intelligence,
-                    // then offloads the lightweight transcript to your paired device (or selected Auto-analysis mode).
+                    // Step 1: Always transcribe ON THE PHONE via System Intelligence's Whisper Base INT8 model.
+                    // Step 2: Offload analysis of the transcript to the charging paired device (or follow
+                    // My Collection's explicit Auto-analysis / fallback rules).
                     if (canRunAi) {
+                        val work = OneTimeWorkRequestBuilder<ShortcutAnalyzeWorker>()
+                            .setInputData(
+                                Data.Builder()
+                                    .putString(ShortcutAnalyzeWorker.KEY_ITEM_ID, itemId)
+                                    .putString(ShortcutAnalyzeWorker.KEY_MODE, mode.key)
+                                    .putBoolean(
+                                        ShortcutAnalyzeWorker.KEY_TRANSCRIBE_ONLY,
+                                        mode == CaptureAnalysisMode.OVERNIGHT,
+                                    )
+                                    .build(),
+                            )
+                            .build()
+                        WorkManager.getInstance(appCtx).enqueue(work)
                         if (mode == CaptureAnalysisMode.OVERNIGHT) {
                             OvernightAnalysisScheduler.enqueuePendingOvernightBatch(appCtx)
-                        } else {
-                            val work = OneTimeWorkRequestBuilder<ShortcutAnalyzeWorker>()
-                                .setInputData(
-                                    Data.Builder()
-                                        .putString(ShortcutAnalyzeWorker.KEY_ITEM_ID, itemId)
-                                        .putString(ShortcutAnalyzeWorker.KEY_MODE, mode.key)
-                                        .build(),
-                                )
-                                .build()
-                            WorkManager.getInstance(appCtx).enqueue(work)
                         }
                     }
 
@@ -255,8 +259,10 @@ class ShortcutCaptureReceiver : BroadcastReceiver() {
         val appCtx = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
             try {
+                val prefs = CollectionPreferences(appCtx)
+                val mode = prefs.captureAnalysisMode
                 val lang = com.nessuno6.mycollection.ui.AppLanguage.fromCode(
-                    CollectionPreferences(appCtx).appLanguageCode.ifBlank { null },
+                    prefs.appLanguageCode.ifBlank { null },
                 )
                 val itemId = "item_${UUID.randomUUID().toString().take(12)}"
                 val cleanTitle = transcript.lines().firstOrNull()?.trim()?.take(64).orEmpty().ifBlank {
@@ -264,7 +270,7 @@ class ShortcutCaptureReceiver : BroadcastReceiver() {
                 }
                 val heuristicActions = CaptureHelper.extractHeuristicActions(transcript, "")
                 val gemini = GeminiClient(appCtx)
-                val canAnalyze = gemini.canAnalyze()
+                val canAnalyze = gemini.canAnalyzeForMode(mode)
 
                 val item = CollectionItem(
                     id = itemId,
@@ -277,17 +283,21 @@ class ShortcutCaptureReceiver : BroadcastReceiver() {
                 )
                 CollectionDatabase.getInstance(appCtx).upsertItem(item)
 
-                // On-device transcription already completed; run OFF-DEVICE Cloud Gemini analysis
+                // On-device transcription already completed; analyze according to My Collection's configured mode
                 if (canAnalyze) {
-                    val work = OneTimeWorkRequestBuilder<ShortcutAnalyzeWorker>()
-                        .setInputData(
-                            Data.Builder()
-                                .putString(ShortcutAnalyzeWorker.KEY_ITEM_ID, itemId)
-                                .putString(ShortcutAnalyzeWorker.KEY_MODE, CaptureAnalysisMode.IMMEDIATE_API.key)
-                                .build(),
-                        )
-                        .build()
-                    WorkManager.getInstance(appCtx).enqueue(work)
+                    if (mode == CaptureAnalysisMode.OVERNIGHT) {
+                        OvernightAnalysisScheduler.enqueuePendingOvernightBatch(appCtx)
+                    } else {
+                        val work = OneTimeWorkRequestBuilder<ShortcutAnalyzeWorker>()
+                            .setInputData(
+                                Data.Builder()
+                                    .putString(ShortcutAnalyzeWorker.KEY_ITEM_ID, itemId)
+                                    .putString(ShortcutAnalyzeWorker.KEY_MODE, mode.key)
+                                    .build(),
+                            )
+                            .build()
+                        WorkManager.getInstance(appCtx).enqueue(work)
+                    }
                 }
 
                 val toastMsg = if (lang == com.nessuno6.mycollection.ui.AppLanguage.ITALIAN) {
@@ -328,9 +338,26 @@ class ShortcutAnalyzeWorker(
         val db = CollectionDatabase.getInstance(applicationContext)
         val item = db.getItemById(itemId) ?: return Result.success()
         val gemini = GeminiClient(applicationContext)
-        if (!gemini.canAnalyze()) return Result.success()
-
         val mode = CaptureAnalysisMode.fromKey(inputData.getString(KEY_MODE))
+        val transcribeOnly = inputData.getBoolean(KEY_TRANSCRIBE_ONLY, false)
+        if (transcribeOnly && item.type == ItemType.VOICE && item.bodyText.isBlank()) {
+            gemini.transcribeVoiceItemOnPhone(item).onSuccess { transcript ->
+                val cleanTitle = transcript.lines().firstOrNull()?.trim()?.take(64).orEmpty().ifBlank { item.title }
+                val heuristicActions = (CaptureHelper.extractHeuristicActions(transcript, item.sourceUrl) + item.contextualActions)
+                    .distinctBy { it.type to it.value }
+                db.upsertItem(
+                    item.copy(
+                        title = cleanTitle,
+                        bodyText = transcript,
+                        contextualActions = heuristicActions,
+                        updatedAtMs = System.currentTimeMillis(),
+                    ),
+                )
+            }
+            return Result.success()
+        }
+        if (!gemini.canAnalyzeForMode(mode)) return Result.success()
+
         val enginePref = when (mode) {
             CaptureAnalysisMode.IMMEDIATE_ON_DEVICE -> AnalysisEnginePreference.ON_DEVICE_ONLY
             CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD -> AnalysisEnginePreference.PEER_OFFLOAD_ONLY
@@ -478,6 +505,7 @@ class ShortcutAnalyzeWorker(
     companion object {
         const val KEY_ITEM_ID = "item_id"
         const val KEY_MODE = "analysis_mode"
+        const val KEY_TRANSCRIBE_ONLY = "transcribe_only"
         const val EXTRA_OFFLOAD_CHOICE_ITEM_ID = "extra_offload_choice_item_id"
         private const val CHANNEL_CAPTURES = "my_collection_captures"
         private const val NOTIF_ID_CAPTURE = 4310

@@ -13,6 +13,7 @@ import com.nessuno6.mycollection.data.ContextualAction
 import com.nessuno6.mycollection.data.ContextualActionType
 import com.nessuno6.mycollection.data.ItemType
 import com.nessuno6.mycollection.data.SiIndexedItem
+import com.nessuno6.mycollection.si.PeerOffloadUnavailableException
 import com.nessuno6.mycollection.si.SystemIntelligenceClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -81,11 +82,35 @@ class GeminiClient(private val context: Context) {
         return siClient.probeLocalLlmStatus().first
     }
 
-    /** True whenever EITHER a Cloud API key OR an on-device local model is ready in System Intelligence. */
-    suspend fun canAnalyze(): Boolean {
+    /** True whenever System Intelligence is connected with an active Cloud key, local model, or peer offload mode. */
+    suspend fun canAnalyze(): Boolean = canAnalyzeForMode(CollectionPreferences(context).captureAnalysisMode)
+
+    suspend fun canAnalyzeForMode(mode: CaptureAnalysisMode): Boolean {
         val cfg = siClient.fetchAiConfig()
-        if (cfg != null && (cfg.hasApiKeys || cfg.localLlmReady)) return true
+        if (cfg != null) {
+            if (cfg.hasApiKeys || cfg.localLlmReady) return true
+            if (mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD) return true
+        }
+        if (mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD &&
+            siClient.isInstalled() &&
+            siClient.hasRuntimePermission()
+        ) {
+            return true
+        }
         return siClient.probeLocalLlmStatus().first
+    }
+
+    /**
+     * Transcribes a recorded voice item strictly ON THE PHONE using the Whisper Base INT8 model
+     * hosted inside System Intelligence (no transcription model lives inside My Collection).
+     */
+    suspend fun transcribeVoiceItemOnPhone(item: CollectionItem): Result<String> = withContext(Dispatchers.IO) {
+        if (item.bodyText.isNotBlank()) {
+            return@withContext Result.success(item.bodyText.trim())
+        }
+        val mediaUri = resolveShareableMediaUri(item)
+            ?: return@withContext Result.failure(IllegalStateException("Recorded audio file is missing"))
+        siClient.transcribeAudio(mediaUri)
     }
 
     suspend fun analyzeItem(
@@ -93,12 +118,46 @@ class GeminiClient(private val context: Context) {
         enginePreference: AnalysisEnginePreference = AnalysisEnginePreference.AUTO,
     ): Result<ItemAnalysisOutcome> =
         withContext(Dispatchers.IO) {
-            val mediaUri = resolveShareableMediaUri(item)
-            val mediaKind = when (item.type) {
-                ItemType.SCREENSHOT, ItemType.IMAGE -> if (mediaUri != null) "image" else null
-                ItemType.VOICE -> if (mediaUri != null) "audio" else null
-                else -> null
+            val rawMediaUri = resolveShareableMediaUri(item)
+
+            // Step 1 for voice recordings: ALWAYS transcribe strictly ON THE PHONE using
+            // System Intelligence's Whisper model first, then pass ONLY the lightweight transcript
+            // to the analysis model (offloaded to paired device, local SI model, or cloud Gemini).
+            var phoneTranscript = ""
+            val workingItem: CollectionItem
+            val mediaUri: Uri?
+            val mediaKind: String?
+            if (item.type == ItemType.VOICE) {
+                if (item.bodyText.isBlank() && rawMediaUri != null) {
+                    val tx = siClient.transcribeAudio(rawMediaUri)
+                    if (tx.isFailure) {
+                        return@withContext Result.failure(
+                            tx.exceptionOrNull() ?: IllegalStateException("Voice transcription failed in System Intelligence"),
+                        )
+                    }
+                    phoneTranscript = tx.getOrThrow().trim()
+                    workingItem = item.copy(bodyText = phoneTranscript)
+                } else {
+                    phoneTranscript = item.bodyText.trim()
+                    workingItem = item
+                }
+                mediaUri = null
+                mediaKind = null
+            } else {
+                workingItem = item
+                mediaUri = rawMediaUri
+                mediaKind = when (item.type) {
+                    ItemType.SCREENSHOT, ItemType.IMAGE -> if (rawMediaUri != null) "image" else null
+                    else -> null
+                }
             }
+
+            fun attachPhoneTranscript(outcome: ItemAnalysisOutcome): ItemAnalysisOutcome =
+                if (phoneTranscript.isNotBlank() && outcome.analysis.extractedText.isBlank()) {
+                    outcome.copy(analysis = outcome.analysis.copy(extractedText = phoneTranscript))
+                } else {
+                    outcome
+                }
 
             val resolvedPref = when (enginePreference) {
                 AnalysisEnginePreference.AUTO -> when (CollectionPreferences(context).captureAnalysisMode) {
@@ -111,12 +170,22 @@ class GeminiClient(private val context: Context) {
             }
 
             if (resolvedPref == AnalysisEnginePreference.PEER_OFFLOAD_ONLY) {
-                return@withContext analyzeItemOnDevice(
-                    item = item,
+                val res = analyzeItemOnDevice(
+                    item = workingItem,
                     mediaUri = mediaUri,
                     mediaKind = mediaKind,
                     preferPeerOffload = true,
                     allowLocalFallback = false,
+                )
+                return@withContext res.fold(
+                    onSuccess = { Result.success(attachPhoneTranscript(it)) },
+                    onFailure = { err ->
+                        if (err is PeerOffloadUnavailableException && phoneTranscript.isNotBlank() && err.extractedOcr.isBlank()) {
+                            Result.failure(PeerOffloadUnavailableException(err.message ?: "No charging paired device connected", phoneTranscript))
+                        } else {
+                            Result.failure(err)
+                        }
+                    },
                 )
             }
 
@@ -126,17 +195,19 @@ class GeminiClient(private val context: Context) {
                 cfg.hasApiKeys &&
                 cfg.privacyMode != AiPrivacyMode.ON_DEVICE_ONLY &&
                 cfg.allowCollectionInCloud &&
-                !item.isPrivate
+                !workingItem.isPrivate
             val localAvailable = cfg?.localLlmReady == true || siClient.probeLocalLlmStatus().first
 
             if (canUseCloud) {
-                val cloudRes = analyzeItemCloud(item, mediaUri, mediaKind)
+                val cloudRes = analyzeItemCloud(workingItem, mediaUri, mediaKind)
                 if (cloudRes.isSuccess) {
                     return@withContext Result.success(
-                        ItemAnalysisOutcome(
-                            analysis = cloudRes.getOrThrow(),
-                            engineLabel = cfg.geminiModelDisplay.ifBlank { "Gemini" },
-                            isOnDevice = false,
+                        attachPhoneTranscript(
+                            ItemAnalysisOutcome(
+                                analysis = cloudRes.getOrThrow(),
+                                engineLabel = cfg.geminiModelDisplay.ifBlank { "Gemini" },
+                                isOnDevice = false,
+                            ),
                         ),
                     )
                 }
@@ -146,7 +217,8 @@ class GeminiClient(private val context: Context) {
             }
 
             if (localAvailable) {
-                return@withContext analyzeItemOnDevice(item, mediaUri, mediaKind)
+                return@withContext analyzeItemOnDevice(workingItem, mediaUri, mediaKind)
+                    .map(::attachPhoneTranscript)
             }
 
             Result.failure(

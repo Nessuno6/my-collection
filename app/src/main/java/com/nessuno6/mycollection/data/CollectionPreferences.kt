@@ -149,8 +149,23 @@ class CollectionPreferences(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("my_collection_prefs", Context.MODE_PRIVATE)
 
     var geminiModel: String
-        get() = prefs.getString("gemini_model", DEFAULT_GEMINI_MODEL).orEmpty().ifBlank { DEFAULT_GEMINI_MODEL }
-        set(value) = prefs.edit().putString("gemini_model", value.trim().ifBlank { DEFAULT_GEMINI_MODEL }).apply()
+        get() {
+            val raw = prefs.getString("gemini_model", DEFAULT_GEMINI_MODEL).orEmpty().trim()
+            return if (raw.isBlank() || raw.equals("gemini-4-hydrogen", ignoreCase = true)) {
+                DEFAULT_GEMINI_MODEL
+            } else {
+                raw
+            }
+        }
+        set(value) {
+            val clean = value.trim()
+            val resolved = if (clean.isBlank() || clean.equals("gemini-4-hydrogen", ignoreCase = true)) {
+                DEFAULT_GEMINI_MODEL
+            } else {
+                clean
+            }
+            prefs.edit().putString("gemini_model", resolved).apply()
+        }
 
     fun getThinkingLevel(modelId: String): ThinkingLevel {
         val stored = prefs.getString("thinking_level_$modelId", null)
@@ -256,7 +271,6 @@ class CollectionPreferences(context: Context) {
         val MODEL_CATALOG = listOf(
             GeminiModelOption("gemini-helium", "Gemini Helium", "Gemini 4", supportsThinking = true, supportsXHigh = true, defaultThinking = ThinkingLevel.HIGH),
             GeminiModelOption("gemini-4-neon", "Gemini 4 Neon", "Gemini 4", supportsThinking = true, supportsXHigh = true, defaultThinking = ThinkingLevel.HIGH),
-            GeminiModelOption("gemini-4-hydrogen", "Gemini 4 Hydrogen", "Gemini 4", supportsThinking = true, supportsXHigh = true, defaultThinking = ThinkingLevel.HIGH),
             GeminiModelOption("gemini-4-carbon", "Gemini 4 Carbon", "Gemini 4", supportsThinking = true, supportsXHigh = false, defaultThinking = ThinkingLevel.MEDIUM),
             GeminiModelOption("gemini-4-argon", "Gemini 4 Argon", "Gemini 4", supportsThinking = true, supportsXHigh = false, defaultThinking = ThinkingLevel.MEDIUM),
             GeminiModelOption("gemini-3.8-flash", "Gemini 3.8 Flash", "Gemini 3", supportsThinking = true, supportsXHigh = false, defaultThinking = ThinkingLevel.MEDIUM),
