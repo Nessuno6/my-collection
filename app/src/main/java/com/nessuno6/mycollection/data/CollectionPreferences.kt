@@ -256,11 +256,11 @@ class CollectionPreferences(context: Context) {
         val MODEL_CATALOG = listOf(
             GeminiModelOption("gemini-helium", "Gemini Helium", "Gemini 4", supportsThinking = true, supportsXHigh = true, defaultThinking = ThinkingLevel.HIGH),
             GeminiModelOption("gemini-4-neon", "Gemini 4 Neon", "Gemini 4", supportsThinking = true, supportsXHigh = true, defaultThinking = ThinkingLevel.HIGH),
-            GeminiModelOption("gemini-4-carbon", "Gemini 4 Carbon", "Gemini 4", supportsThinking = true, supportsXHigh = true, defaultThinking = ThinkingLevel.HIGH),
-            GeminiModelOption("gemini-4-hydrogen", "Gemini 4 Hydrogen", "Gemini 4", supportsThinking = true, supportsXHigh = false, defaultThinking = ThinkingLevel.MEDIUM),
+            GeminiModelOption("gemini-4-hydrogen", "Gemini 4 Hydrogen", "Gemini 4", supportsThinking = true, supportsXHigh = true, defaultThinking = ThinkingLevel.HIGH),
+            GeminiModelOption("gemini-4-carbon", "Gemini 4 Carbon", "Gemini 4", supportsThinking = true, supportsXHigh = false, defaultThinking = ThinkingLevel.MEDIUM),
+            GeminiModelOption("gemini-4-argon", "Gemini 4 Argon", "Gemini 4", supportsThinking = true, supportsXHigh = false, defaultThinking = ThinkingLevel.MEDIUM),
             GeminiModelOption("gemini-3.8-flash", "Gemini 3.8 Flash", "Gemini 3", supportsThinking = true, supportsXHigh = false, defaultThinking = ThinkingLevel.MEDIUM),
-            GeminiModelOption("gemini-3.1-pro-preview", "Gemini 3.1 Pro", "Gemini 3", supportsThinking = true, supportsXHigh = false, defaultThinking = ThinkingLevel.HIGH),
-            GeminiModelOption("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", "Gemini 3", supportsThinking = true, supportsXHigh = false, defaultThinking = ThinkingLevel.LOW),
+            GeminiModelOption("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", "Gemini 3", supportsThinking = true, supportsXHigh = false, defaultThinking = ThinkingLevel.MINIMAL),
             GeminiModelOption("gemma-4-31b-it", "Gemma 4 31B", "Open", supportsThinking = false, supportsXHigh = false, defaultThinking = ThinkingLevel.AUTO),
         )
         val PRESET_MODELS: List<String> = MODEL_CATALOG.map { it.id }
