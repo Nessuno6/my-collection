@@ -1,6 +1,7 @@
 package com.nessuno6.mycollection.capture
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaRecorder
 import android.os.Build
@@ -8,6 +9,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -85,6 +87,7 @@ import com.nessuno6.mycollection.oneui.OneUiEasing
 import com.nessuno6.mycollection.oneui.OneUiTheme
 import com.nessuno6.mycollection.oneui.RecoilKind
 import com.nessuno6.mycollection.oneui.recoilClickable
+import com.nessuno6.mycollection.si.SystemIntelligenceClient
 import com.nessuno6.mycollection.ui.AppLanguage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -171,6 +174,15 @@ class VoiceCaptureOverlayActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // Pressing Side + Volume up a second time while recording stops and saves immediately.
+        if (isRecording && !hasFinished) {
+            finishAndSaveRecording()
+        }
+    }
+
     private fun startAudioRecording() {
         stopAndReleaseRecorder(deleteFile = true)
         val started = runCatching {
@@ -198,7 +210,10 @@ class VoiceCaptureOverlayActivity : ComponentActivity() {
             elapsedSec = 0L
             isRecording = true
             mainHandler.post(ampTicker)
+            Log.i(TAG, "Started voice recording -> ${out.absolutePath}")
             true
+        }.onFailure { err ->
+            Log.e(TAG, "Failed to start MediaRecorder", err)
         }.getOrDefault(false)
 
         if (!started) {
@@ -254,6 +269,8 @@ class VoiceCaptureOverlayActivity : ComponentActivity() {
             val itemId = "item_${UUID.randomUUID().toString().take(12)}"
             val gemini = GeminiClient(appCtx)
             val canRunAi = gemini.canAnalyzeForMode(mode)
+            val siClient = SystemIntelligenceClient(appCtx)
+            val canTranscribeOnPhone = siClient.isInstalled() && siClient.hasRuntimePermission()
             val label = if (lang == AppLanguage.ITALIAN) "Nota vocale" else "Voice note"
 
             val item = CollectionItem(
@@ -267,33 +284,37 @@ class VoiceCaptureOverlayActivity : ComponentActivity() {
                 aiStatus = if (canRunAi) AiStatus.PENDING else AiStatus.LOCAL_ONLY,
             )
             CollectionDatabase.getInstance(appCtx).upsertItem(item)
+            Log.i(TAG, "Saved voice audio $itemId (${file.length()} bytes, ${elapsedMs}ms), canRunAi=$canRunAi, canTranscribe=$canTranscribeOnPhone, mode=$mode")
 
-            if (canRunAi) {
+            if (canRunAi || canTranscribeOnPhone) {
+                val transcribeOnly = !canRunAi || mode == CaptureAnalysisMode.OVERNIGHT
                 val work = OneTimeWorkRequestBuilder<ShortcutAnalyzeWorker>()
                     .setInputData(
                         Data.Builder()
                             .putString(ShortcutAnalyzeWorker.KEY_ITEM_ID, itemId)
                             .putString(ShortcutAnalyzeWorker.KEY_MODE, mode.key)
-                            .putBoolean(ShortcutAnalyzeWorker.KEY_TRANSCRIBE_ONLY, mode == CaptureAnalysisMode.OVERNIGHT)
+                            .putBoolean(ShortcutAnalyzeWorker.KEY_TRANSCRIBE_ONLY, transcribeOnly)
                             .build(),
                     )
                     .build()
                 WorkManager.getInstance(appCtx).enqueue(work)
-                if (mode == CaptureAnalysisMode.OVERNIGHT) {
+                if (canRunAi && mode == CaptureAnalysisMode.OVERNIGHT) {
                     OvernightAnalysisScheduler.enqueuePendingOvernightBatch(appCtx)
                 }
             }
 
             val toastMsg = if (lang == AppLanguage.ITALIAN) {
                 when {
-                    !canRunAi -> "Nota vocale salvata"
+                    !canRunAi && !canTranscribeOnPhone -> "Nota vocale salvata"
+                    !canRunAi -> "Nota vocale salvata · Trascrizione in corso"
                     mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD -> "Nota vocale salvata · Trascrizione sul telefono e analisi sull'altro dispositivo"
                     mode == CaptureAnalysisMode.OVERNIGHT -> "Nota vocale salvata · Trascrizione sul telefono, analisi notturna"
                     else -> "Nota vocale salvata · Trascrizione in corso"
                 }
             } else {
                 when {
-                    !canRunAi -> "Voice note saved"
+                    !canRunAi && !canTranscribeOnPhone -> "Voice note saved"
+                    !canRunAi -> "Voice note saved · Transcribing on phone"
                     mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD -> "Voice note saved · Transcribing on phone & offloading analysis"
                     mode == CaptureAnalysisMode.OVERNIGHT -> "Voice note saved · Transcribing on phone, analyzing overnight"
                     else -> "Voice note saved · Transcribing on phone"
@@ -352,6 +373,7 @@ class VoiceCaptureOverlayActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val TAG = "VoiceCaptureOverlay"
         const val ACTION_VOICE_OVERLAY = "com.nessuno6.mycollection.ACTION_VOICE_OVERLAY"
     }
 }

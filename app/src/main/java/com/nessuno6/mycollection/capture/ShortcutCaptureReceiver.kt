@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.util.Log
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -191,6 +192,8 @@ class ShortcutCaptureReceiver : BroadcastReceiver() {
                     val itemId = "item_${UUID.randomUUID().toString().take(12)}"
                     val gemini = GeminiClient(appCtx)
                     val canRunAi = gemini.canAnalyzeForMode(mode)
+                    val siClient = SystemIntelligenceClient(appCtx)
+                    val canTranscribeOnPhone = siClient.isInstalled() && siClient.hasRuntimePermission()
                     val label = if (lang == com.nessuno6.mycollection.ui.AppLanguage.ITALIAN) "Nota vocale" else "Voice note"
 
                     val item = CollectionItem(
@@ -208,35 +211,35 @@ class ShortcutCaptureReceiver : BroadcastReceiver() {
                     // Step 1: Always transcribe ON THE PHONE via System Intelligence's Whisper Base INT8 model.
                     // Step 2: Offload analysis of the transcript to the charging paired device (or follow
                     // My Collection's explicit Auto-analysis / fallback rules).
-                    if (canRunAi) {
+                    if (canRunAi || canTranscribeOnPhone) {
+                        val transcribeOnly = !canRunAi || mode == CaptureAnalysisMode.OVERNIGHT
                         val work = OneTimeWorkRequestBuilder<ShortcutAnalyzeWorker>()
                             .setInputData(
                                 Data.Builder()
                                     .putString(ShortcutAnalyzeWorker.KEY_ITEM_ID, itemId)
                                     .putString(ShortcutAnalyzeWorker.KEY_MODE, mode.key)
-                                    .putBoolean(
-                                        ShortcutAnalyzeWorker.KEY_TRANSCRIBE_ONLY,
-                                        mode == CaptureAnalysisMode.OVERNIGHT,
-                                    )
+                                    .putBoolean(ShortcutAnalyzeWorker.KEY_TRANSCRIBE_ONLY, transcribeOnly)
                                     .build(),
                             )
                             .build()
                         WorkManager.getInstance(appCtx).enqueue(work)
-                        if (mode == CaptureAnalysisMode.OVERNIGHT) {
+                        if (canRunAi && mode == CaptureAnalysisMode.OVERNIGHT) {
                             OvernightAnalysisScheduler.enqueuePendingOvernightBatch(appCtx)
                         }
                     }
 
                     val toastText = if (lang == com.nessuno6.mycollection.ui.AppLanguage.ITALIAN) {
                         when {
-                            !canRunAi -> "Nota vocale salvata"
+                            !canRunAi && !canTranscribeOnPhone -> "Nota vocale salvata"
+                            !canRunAi -> "Nota vocale salvata · Trascrizione in corso"
                             mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD -> "Nota vocale salvata · Trascrizione e invio all'altro dispositivo"
                             mode == CaptureAnalysisMode.OVERNIGHT -> "Nota vocale salvata · Analisi notturna"
                             else -> "Nota vocale salvata · Trascrizione in corso"
                         }
                     } else {
                         when {
-                            !canRunAi -> "Voice note saved"
+                            !canRunAi && !canTranscribeOnPhone -> "Voice note saved"
+                            !canRunAi -> "Voice note saved · Transcribing"
                             mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD -> "Voice note saved · Transcribing & offloading to other device"
                             mode == CaptureAnalysisMode.OVERNIGHT -> "Voice note saved · Will analyze overnight"
                             else -> "Voice note saved · Transcribing"
@@ -336,24 +339,48 @@ class ShortcutAnalyzeWorker(
     override suspend fun doWork(): Result {
         val itemId = inputData.getString(KEY_ITEM_ID) ?: return Result.failure()
         val db = CollectionDatabase.getInstance(applicationContext)
-        val item = db.getItemById(itemId) ?: return Result.success()
+        var item = db.getItemById(itemId) ?: return Result.success()
         val gemini = GeminiClient(applicationContext)
         val mode = CaptureAnalysisMode.fromKey(inputData.getString(KEY_MODE))
         val transcribeOnly = inputData.getBoolean(KEY_TRANSCRIBE_ONLY, false)
-        if (transcribeOnly && item.type == ItemType.VOICE && item.bodyText.isBlank()) {
-            gemini.transcribeVoiceItemOnPhone(item).onSuccess { transcript ->
+
+        // Step 1 for voice recordings: ALWAYS transcribe on-phone first via System Intelligence
+        // Whisper and immediately persist the transcript to SQLite BEFORE any LLM / peer offload
+        // analysis so the transcript is never lost if Step 2 fails, times out, or waits for a peer.
+        if (item.type == ItemType.VOICE && item.bodyText.isBlank()) {
+            val txRes = gemini.transcribeVoiceItemOnPhone(item)
+            val transcript = txRes.getOrNull()?.trim().orEmpty()
+            if (transcript.isNotBlank()) {
                 val cleanTitle = transcript.lines().firstOrNull()?.trim()?.take(64).orEmpty().ifBlank { item.title }
                 val heuristicActions = (CaptureHelper.extractHeuristicActions(transcript, item.sourceUrl) + item.contextualActions)
                     .distinctBy { it.type to it.value }
-                db.upsertItem(
-                    item.copy(
-                        title = cleanTitle,
-                        bodyText = transcript,
-                        contextualActions = heuristicActions,
-                        updatedAtMs = System.currentTimeMillis(),
-                    ),
+                item = item.copy(
+                    title = cleanTitle,
+                    bodyText = transcript,
+                    contextualActions = heuristicActions,
+                    updatedAtMs = System.currentTimeMillis(),
                 )
+                db.upsertItem(item)
+                Log.i(TAG, "Persisted on-phone Whisper transcript for $itemId (${transcript.length} chars)")
+            } else {
+                val errMsg = txRes.exceptionOrNull()?.message ?: "Unable to transcribe voice recording"
+                Log.e(TAG, "On-phone Whisper transcription failed for $itemId: $errMsg", txRes.exceptionOrNull())
+                if (transcribeOnly) {
+                    db.upsertItem(
+                        item.copy(
+                            aiStatus = if (mode == CaptureAnalysisMode.OVERNIGHT) AiStatus.PENDING else AiStatus.FAILED,
+                            updatedAtMs = System.currentTimeMillis(),
+                        ),
+                    )
+                    return Result.success()
+                }
+                db.upsertItem(item.copy(aiStatus = AiStatus.FAILED, updatedAtMs = System.currentTimeMillis()))
+                postSavedNotification(applicationContext, item.title, errMsg)
+                return Result.success()
             }
+        }
+
+        if (transcribeOnly) {
             return Result.success()
         }
         if (!gemini.canAnalyzeForMode(mode)) return Result.success()
@@ -417,6 +444,7 @@ class ShortcutAnalyzeWorker(
                 }
             },
             onFailure = { err ->
+                Log.e(TAG, "ShortcutAnalyzeWorker analysis failed for $itemId (mode=$mode): ${err.message}", err)
                 if (err is PeerOffloadUnavailableException) {
                     val mergedBody = if (err.extractedOcr.isNotBlank() && item.bodyText.isBlank()) {
                         err.extractedOcr
@@ -503,6 +531,7 @@ class ShortcutAnalyzeWorker(
     }
 
     companion object {
+        private const val TAG = "ShortcutAnalyzeWorker"
         const val KEY_ITEM_ID = "item_id"
         const val KEY_MODE = "analysis_mode"
         const val KEY_TRANSCRIBE_ONLY = "transcribe_only"

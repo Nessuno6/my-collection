@@ -62,8 +62,23 @@ class OvernightAnalysisWorker(
         val siClient = SystemIntelligenceClient(applicationContext)
         var analyzedCount = 0
 
-        for (item in pending) {
+        for (rawItem in pending) {
             if (!isCharging(applicationContext) || isDeviceInUse(applicationContext)) break
+            var item = rawItem
+            if (item.type == com.nessuno6.mycollection.data.ItemType.VOICE && item.bodyText.isBlank()) {
+                val tx = gemini.transcribeVoiceItemOnPhone(item).getOrNull()?.trim().orEmpty()
+                if (tx.isNotBlank()) {
+                    val cleanTitle = tx.lines().firstOrNull()?.trim()?.take(64).orEmpty().ifBlank { item.title }
+                    item = item.copy(
+                        title = cleanTitle,
+                        bodyText = tx,
+                        contextualActions = (CaptureHelper.extractHeuristicActions(tx, item.sourceUrl) + item.contextualActions)
+                            .distinctBy { it.type to it.value },
+                        updatedAtMs = System.currentTimeMillis(),
+                    )
+                    db.upsertItem(item)
+                }
+            }
             gemini.analyzeItem(item, enginePreference = enginePref).onSuccess { outcome ->
                 val analysis = outcome.analysis
                 val targetColId = if (item.collectionId == null && !item.isPrivate && analysis.suggestedCollection.isNotBlank()) {

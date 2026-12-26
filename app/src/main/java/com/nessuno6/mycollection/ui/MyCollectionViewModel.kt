@@ -626,6 +626,7 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
             val sec = (durationMs / 1000L).coerceAtLeast(1L)
             val mode = prefs.captureAnalysisMode
             val canAnalyze = gemini.canAnalyzeForMode(mode)
+            val canTranscribe = siClient.isInstalled() && siClient.hasRuntimePermission()
             val item = CollectionItem(
                 id = "item_${UUID.randomUUID().toString().take(12)}",
                 type = ItemType.VOICE,
@@ -640,8 +641,14 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
             withContext(Dispatchers.IO) { db.upsertItem(item) }
             refreshAll()
             triggerCaptureRipple()
-            if (canAnalyze && mode == CaptureAnalysisMode.OVERNIGHT) {
-                showToast("Voice memo saved · transcribing on phone, analyzing overnight")
+            if ((canAnalyze && mode == CaptureAnalysisMode.OVERNIGHT) || (!canAnalyze && canTranscribe)) {
+                showToast(
+                    if (canAnalyze) {
+                        "Voice memo saved · transcribing on phone, analyzing overnight"
+                    } else {
+                        "Voice memo saved · transcribing on phone"
+                    },
+                )
                 viewModelScope.launch(Dispatchers.IO) {
                     gemini.transcribeVoiceItemOnPhone(item).onSuccess { transcript ->
                         val cleanTitle = transcript.lines().firstOrNull()?.trim()?.take(64).orEmpty().ifBlank { item.title }
@@ -656,7 +663,9 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                         )
                         refreshAll()
                     }
-                    OvernightAnalysisScheduler.enqueuePendingOvernightBatch(ctx)
+                    if (canAnalyze) {
+                        OvernightAnalysisScheduler.enqueuePendingOvernightBatch(ctx)
+                    }
                 }
             } else if (canAnalyze) {
                 showToast(
@@ -695,8 +704,38 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                 if (!quiet) showToast("Connect System Intelligence or enable a model in Settings first")
                 return@launch
             }
-            val item = withContext(Dispatchers.IO) { db.getItemById(itemId) } ?: return@launch
+            var item = withContext(Dispatchers.IO) { db.getItemById(itemId) } ?: return@launch
             _state.update { it.copy(analyzingItemIds = it.analyzingItemIds + itemId) }
+
+            // Step 1 for voice items: always transcribe on-phone first and persist immediately
+            // so the transcript is never discarded if Step 2 (offload/LLM) fails or needs a choice.
+            if (item.type == ItemType.VOICE && item.bodyText.isBlank()) {
+                val txRes = gemini.transcribeVoiceItemOnPhone(item)
+                val transcript = txRes.getOrNull()?.trim().orEmpty()
+                if (transcript.isNotBlank()) {
+                    val cleanTitle = transcript.lines().firstOrNull()?.trim()?.take(64).orEmpty().ifBlank { item.title }
+                    val heuristicActions = (CaptureHelper.extractHeuristicActions(transcript, item.sourceUrl) + item.contextualActions)
+                        .distinctBy { it.type to it.value }
+                    item = item.copy(
+                        title = cleanTitle,
+                        bodyText = transcript,
+                        contextualActions = heuristicActions,
+                        updatedAtMs = System.currentTimeMillis(),
+                    )
+                    withContext(Dispatchers.IO) { db.upsertItem(item) }
+                    refreshAll()
+                } else {
+                    val errMsg = txRes.exceptionOrNull()?.message ?: "Voice transcription failed"
+                    withContext(Dispatchers.IO) {
+                        db.upsertItem(item.copy(aiStatus = AiStatus.FAILED, updatedAtMs = System.currentTimeMillis()))
+                    }
+                    refreshAll()
+                    if (!quiet) showToast(errMsg)
+                    _state.update { it.copy(analyzingItemIds = it.analyzingItemIds - itemId) }
+                    return@launch
+                }
+            }
+
             val result = gemini.analyzeItem(
                 item = item,
                 enginePreference = engineOverride ?: AnalysisEnginePreference.AUTO,
