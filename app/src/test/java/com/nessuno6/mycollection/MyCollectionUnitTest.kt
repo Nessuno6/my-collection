@@ -6,6 +6,7 @@ import com.nessuno6.mycollection.ai.PrivacyContextEngine
 import com.nessuno6.mycollection.capture.CaptureHelper
 import com.nessuno6.mycollection.data.AiPrivacyMode
 import com.nessuno6.mycollection.data.CollectionItem
+import com.nessuno6.mycollection.data.ContextualAction
 import com.nessuno6.mycollection.data.ContextualActionType
 import com.nessuno6.mycollection.data.GeminiApiKeyEntry
 import com.nessuno6.mycollection.data.ItemType
@@ -175,5 +176,25 @@ class MyCollectionUnitTest {
         assertTrue(redacted.contains("[phone]"))
         assertTrue(redacted.contains("[redacted-id]"))
         assertTrue(redacted.contains("[local-file]"))
+    }
+
+    @Test
+    fun bestUrlExtractionPrefersExplicitThenActionThenText() {
+        assertEquals(
+            "https://youtu.be/abc123",
+            CaptureHelper.extractBestUrl(
+                explicitUrl = "youtu.be/abc123",
+                text = "https://other.example",
+            ),
+        )
+        assertEquals(
+            "https://reddit.com/r/LocalLLaMA",
+            CaptureHelper.extractBestUrl(
+                explicitUrl = "",
+                text = "no url here",
+                actions = listOf(ContextualAction(ContextualActionType.OPEN_URL, "Open", "reddit.com/r/LocalLLaMA")),
+            ),
+        )
+        assertTrue(CaptureHelper.resolveRedditUrl("r/LocalLLaMA", "Amazon Ergo").startsWith("https://www.reddit.com/r/LocalLLaMA/"))
     }
 }

@@ -369,71 +369,91 @@ fun CreateCollectionModal(
     onDismiss: () -> Unit,
 ) {
     var name by rememberSaveable { mutableStateOf("") }
-    var description by rememberSaveable { mutableStateOf("") }
-    var colorIndex by rememberSaveable { mutableStateOf(0) }
     val c = OneUi.colors
+    val s = LocalMcStrings.current
+    val canCreate = name.isNotBlank()
 
     OneUiModalPanel(
         onDismiss = onDismiss,
-        title = "New Collection",
+        title = s.createCollectionTitle,
     ) {
-        OutlinedTextField(
+        Spacer(Modifier.height(6.dp))
+        androidx.compose.foundation.text.BasicTextField(
             value = name,
             onValueChange = { name = it },
-            label = { Text("Collection name") },
             singleLine = true,
-            shape = OneUiShapes.TileSmall,
-            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = c.accent, unfocusedBorderColor = c.divider),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(10.dp))
-        OutlinedTextField(
-            value = description,
-            onValueChange = { description = it },
-            label = { Text("Description (optional)") },
-            singleLine = true,
-            shape = OneUiShapes.TileSmall,
-            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = c.accent, unfocusedBorderColor = c.divider),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(14.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            MyCollectionBrand.CollectionAccents.forEachIndexed { idx, swatch ->
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(swatch)
-                        .then(
-                            if (idx == colorIndex) Modifier.border(2.5.dp, c.onSurface, CircleShape)
-                            else Modifier,
-                        )
-                        .recoilClickable(RecoilKind.Button, CircleShape) { colorIndex = idx },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (idx == colorIndex) {
-                        Icon(
-                            painter = painterResource(R.drawable.mc_ic_check),
-                            contentDescription = "Selected",
-                            tint = Color(0xFFFCFCFF),
-                            modifier = Modifier.size(16.dp),
-                        )
+            textStyle = OneUi.type.listPrimary.copy(color = c.onSurface),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(c.accent),
+            decorationBox = { inner ->
+                Column(Modifier.fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                    ) {
+                        if (name.isEmpty()) {
+                            Text(s.collectionNameHint, style = OneUi.type.listPrimary, color = c.onSurfaceTertiary)
+                        }
+                        inner()
                     }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.5.dp)
+                            .background(if (name.isNotEmpty()) c.onSurface else c.onSurfaceVariant),
+                    )
                 }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(20.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .clip(CircleShape)
+                    .recoilClickable(RecoilKind.Button, CircleShape, onClick = onDismiss),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    s.cancel,
+                    style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold),
+                    color = c.onSurface,
+                )
             }
-        }
-        Spacer(Modifier.height(18.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            OneUiCapsuleButton("Cancel", onClick = onDismiss)
-            Spacer(Modifier.width(10.dp))
-            BrandGradientCapsuleButton(
-                text = "Create",
-                enabled = name.isNotBlank(),
-                onClick = {
-                    onCreate(name, description, colorIndex)
-                    onDismiss()
-                },
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(20.dp)
+                    .background(c.divider),
             )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .clip(CircleShape)
+                    .then(
+                        if (canCreate) {
+                            Modifier.recoilClickable(RecoilKind.Button, CircleShape) {
+                                onCreate(name.trim(), "", 0)
+                                onDismiss()
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    s.create,
+                    style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (canCreate) c.onSurface else c.onSurfaceTertiary,
+                )
+            }
         }
     }
 }

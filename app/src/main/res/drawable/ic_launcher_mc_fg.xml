@@ -1,22 +1,103 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Stacked rounded collection card (back) -->
+    <!-- Soft One UI ambient blue drop shadow under the 3D memory cube -->
     <path
-        android:fillColor="#4DFFFFFF"
-        android:pathData="M34,30h34a7,7 0,0 1,7 7v4h-36a7,7 0,0 0,-7 7v24h-2a7,7 0,0 1,-7 -7V37a7,7 0,0 1,7 -7z" />
-    <!-- Primary memory card (front) -->
+        android:fillColor="#241956D8"
+        android:pathData="M54,32.5 L72.5,43.2 Q77,45.8 77,51 L77,64.8 Q77,70 72.5,72.6 L58.5,80.7 Q54,83.3 49.5,80.7 L35.5,72.6 Q31,70 31,64.8 L31,51 Q31,45.8 35.5,43.2 L49.5,32.5 Q54,29.9 54,32.5 Z" />
+
+    <!-- Seamless rounded-hexagon base so facets never show subpixel seams -->
+    <path android:pathData="M49.5,30.6 Q54,28 58.5,30.6 L72.0,38.4 Q76.5,41 76.5,46.2 L76.5,61.8 Q76.5,67 72.0,69.6 L58.5,77.4 Q54,80 49.5,77.4 L36.0,69.6 Q31.5,67 31.5,61.8 L31.5,46.2 Q31.5,41 36.0,38.4 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="32"
+                android:startY="30"
+                android:endX="76"
+                android:endY="78"
+                android:type="linear">
+                <item android:color="#4998FF" android:offset="0.0" /> <!-- ONEUI-OK: icon blue gradient -->
+                <item android:color="#2364EE" android:offset="0.52" /> <!-- ONEUI-OK: icon blue gradient -->
+                <item android:color="#163FB8" android:offset="1.0" /> <!-- ONEUI-OK: icon blue gradient -->
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Left 3D isometric facet (vibrant Samsung blue gradient) -->
+    <path android:pathData="M32.4,42.3 Q31.5,44.0 31.5,46.2 L31.5,61.8 Q31.5,67 36.0,69.6 L49.5,77.4 Q52.0,78.8 54.0,79.0 L54.0,54.0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="31.5"
+                android:startY="42"
+                android:endX="54"
+                android:endY="79"
+                android:type="linear">
+                <item android:color="#53A4FF" android:offset="0.0" /> <!-- ONEUI-OK: icon blue gradient -->
+                <item android:color="#2D74F6" android:offset="0.55" /> <!-- ONEUI-OK: icon blue gradient -->
+                <item android:color="#1B52D4" android:offset="1.0" /> <!-- ONEUI-OK: icon blue gradient -->
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Right 3D isometric facet (rich sapphire-cobalt blue gradient) -->
+    <path android:pathData="M75.6,42.3 Q76.5,44.0 76.5,46.2 L76.5,61.8 Q76.5,67 72.0,69.6 L58.5,77.4 Q56.0,78.8 54.0,79.0 L54.0,54.0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="54"
+                android:startY="54"
+                android:endX="76.5"
+                android:endY="75"
+                android:type="linear">
+                <item android:color="#2C6CF4" android:offset="0.0" /> <!-- ONEUI-OK: icon blue gradient -->
+                <item android:color="#1B4CC9" android:offset="0.55" /> <!-- ONEUI-OK: icon blue gradient -->
+                <item android:color="#103198" android:offset="1.0" /> <!-- ONEUI-OK: icon blue gradient -->
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Top 3D isometric facet (luminous ice-sky-blue gradient) -->
+    <path android:pathData="M49.5,30.6 Q54,28 58.5,30.6 L72.0,38.4 Q74.5,39.8 75.6,42.3 L56.2,53.4 Q54,54.7 51.8,53.4 L32.4,42.3 Q33.5,39.8 36.0,38.4 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="54"
+                android:startY="28"
+                android:endX="54"
+                android:endY="55"
+                android:type="linear">
+                <item android:color="#BEE8FF" android:offset="0.0" /> <!-- ONEUI-OK: icon blue gradient -->
+                <item android:color="#74BCFF" android:offset="0.55" /> <!-- ONEUI-OK: icon blue gradient -->
+                <item android:color="#3B89FF" android:offset="1.0" /> <!-- ONEUI-OK: icon blue gradient -->
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Inner translucent glass memory-layer sheen on top face -->
+    <path android:pathData="M51.2,34.4 Q54,32.8 56.8,34.4 L66.6,40.0 Q68.4,41.0 66.6,42.0 L56.8,47.6 Q54,49.2 51.2,47.6 L41.4,42.0 Q39.6,41.0 41.4,40.0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="54"
+                android:startY="33"
+                android:endX="54"
+                android:endY="49"
+                android:type="linear">
+                <item android:color="#66FFFFFF" android:offset="0.0" /> <!-- ONEUI-OK: glass highlight -->
+                <item android:color="#1AFFFFFF" android:offset="1.0" /> <!-- ONEUI-OK: glass highlight -->
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Crisp subtle specular ridge highlight along front Y-edges -->
     <path
-        android:fillColor="#FCFCFF"
-        android:pathData="M39,38h34a7,7 0,0 1,7 7v28a7,7 0,0 1,-7 7H39a7,7 0,0 1,-7 -7V45a7,7 0,0 1,7 -7z" />
-    <!-- Four-point Galaxy AI sparkle inside card -->
+        android:pathData="M34.2,43.0 L52.2,53.2 Q54,54.2 55.8,53.2 L73.8,43.0"
+        android:strokeColor="#66E6F6FF"
+        android:strokeWidth="1.2"
+        android:strokeLineCap="round" />
     <path
-        android:fillColor="#FF4D8D"
-        android:pathData="M56,47 L58.4,54.6 L66,57 L58.4,59.4 L56,67 L53.6,59.4 L46,57 L53.6,54.6 Z" /> <!-- ONEUI-OK: brand accent -->
-    <path
-        android:fillColor="#FF8A3D"
-        android:pathData="M68,45 L69.2,48.8 L73,50 L69.2,51.2 L68,55 L66.8,51.2 L63,50 L66.8,48.8 Z" /> <!-- ONEUI-OK: brand accent -->
+        android:pathData="M54,54.6 L54,77.2"
+        android:strokeColor="#40CBEAFF"
+        android:strokeWidth="1.1"
+        android:strokeLineCap="round" />
 </vector>

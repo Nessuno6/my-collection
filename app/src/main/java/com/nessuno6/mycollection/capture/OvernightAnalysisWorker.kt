@@ -10,6 +10,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.BatteryManager
 import android.os.Build
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -42,7 +43,7 @@ class OvernightAnalysisWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        if (!isCharging(applicationContext)) return Result.retry()
+        if (!isCharging(applicationContext) || isDeviceInUse(applicationContext)) return Result.retry()
 
         val db = CollectionDatabase.getInstance(applicationContext)
         val pending = db.getPendingAnalysisItems(limit = 40)
@@ -62,7 +63,7 @@ class OvernightAnalysisWorker(
         var analyzedCount = 0
 
         for (item in pending) {
-            if (!isCharging(applicationContext)) break
+            if (!isCharging(applicationContext) || isDeviceInUse(applicationContext)) break
             gemini.analyzeItem(item, enginePreference = enginePref).onSuccess { outcome ->
                 val analysis = outcome.analysis
                 val targetColId = if (item.collectionId == null && !item.isPrivate && analysis.suggestedCollection.isNotBlank()) {
@@ -120,6 +121,11 @@ class OvernightAnalysisWorker(
         return status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
     }
 
+    private fun isDeviceInUse(context: Context): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+        return pm.isInteractive
+    }
+
     private fun postOvernightSummaryNotification(context: Context, count: Int) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -167,6 +173,7 @@ object OvernightAnalysisScheduler {
     fun schedulePeriodic(context: Context) {
         val constraints = Constraints.Builder()
             .setRequiresCharging(true)
+            .setRequiresDeviceIdle(true)
             .build()
         val request = PeriodicWorkRequestBuilder<OvernightAnalysisWorker>(24, TimeUnit.HOURS)
             .setConstraints(constraints)
@@ -174,7 +181,7 @@ object OvernightAnalysisScheduler {
             .build()
         WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
             PERIODIC_WORK_NAME,
-            ExistingPeriodicWorkPolicy.KEEP,
+            ExistingPeriodicWorkPolicy.UPDATE,
             request,
         )
     }
@@ -182,6 +189,7 @@ object OvernightAnalysisScheduler {
     fun enqueuePendingOvernightBatch(context: Context) {
         val constraints = Constraints.Builder()
             .setRequiresCharging(true)
+            .setRequiresDeviceIdle(true)
             .build()
         val request = OneTimeWorkRequestBuilder<OvernightAnalysisWorker>()
             .setConstraints(constraints)

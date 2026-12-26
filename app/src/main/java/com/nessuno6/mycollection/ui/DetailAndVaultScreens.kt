@@ -8,10 +8,25 @@ import android.content.Intent
 import android.media.MediaPlayer
 import android.net.Uri
 import android.provider.CalendarContract
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.keyframes
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,16 +39,22 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -41,6 +62,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -48,19 +70,31 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.nessuno6.mycollection.R
+import com.nessuno6.mycollection.capture.CaptureHelper
+import com.nessuno6.mycollection.data.AiStatus
 import com.nessuno6.mycollection.data.CollectionItem
 import com.nessuno6.mycollection.data.ContextualAction
 import com.nessuno6.mycollection.data.ContextualActionType
@@ -74,6 +108,8 @@ import com.nessuno6.mycollection.oneui.OneUi
 import com.nessuno6.mycollection.oneui.OneUiCapsuleButton
 import com.nessuno6.mycollection.oneui.OneUiCardGroup
 import com.nessuno6.mycollection.oneui.OneUiDimens
+import com.nessuno6.mycollection.oneui.OneUiDuration
+import com.nessuno6.mycollection.oneui.OneUiEasing
 import com.nessuno6.mycollection.oneui.OneUiListRow
 import com.nessuno6.mycollection.oneui.OneUiSectionLabel
 import com.nessuno6.mycollection.oneui.OneUiShapes
@@ -81,6 +117,9 @@ import com.nessuno6.mycollection.oneui.OneUiTextButton
 import com.nessuno6.mycollection.oneui.RecoilKind
 import com.nessuno6.mycollection.oneui.recoilClickable
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -100,415 +139,853 @@ fun ItemDetailPane(
     onShowMessage: (String) -> Unit,
 ) {
     val c = OneUi.colors
+    val s = LocalMcStrings.current
     val context = LocalContext.current
     var isEditing by rememberSaveable(item.id) { mutableStateOf(false) }
+    var showFullScreenPreview by rememberSaveable(item.id) { mutableStateOf(false) }
+    var overflowExpanded by remember { mutableStateOf(false) }
     var editTitle by rememberSaveable(item.id, item.title) { mutableStateOf(item.title) }
     var editSummary by rememberSaveable(item.id, item.aiSummary) { mutableStateOf(item.aiSummary) }
     var editBody by rememberSaveable(item.id, item.bodyText) { mutableStateOf(item.bodyText) }
     var editTags by rememberSaveable(item.id, item.tags) { mutableStateOf(item.tags.joinToString(", ")) }
 
-    Column(
+    val imageModel: Any? = when {
+        item.localMediaPath.isNotBlank() && File(item.localMediaPath).exists() -> File(item.localMediaPath)
+        item.mediaUri.isNotBlank() -> Uri.parse(item.mediaUri)
+        else -> null
+    }
+    val hasVisualPreview = (item.type == ItemType.SCREENSHOT || item.type == ItemType.IMAGE) && imageModel != null
+    val savedDateText = remember(item.createdAtMs) {
+        SimpleDateFormat("d MMM, HH:mm", Locale.getDefault()).format(Date(item.createdAtMs))
+    }
+    val saveToGalleryAction: () -> Unit = {
+        val file = item.localMediaPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+        if (file != null) {
+            CoroutineScope(Dispatchers.IO).launch {
+                val saved = CaptureHelper.saveImageToGallery(
+                    context = context.applicationContext,
+                    sourceFile = file,
+                    displayNameHint = item.title,
+                    mimeType = item.mimeType.ifBlank { "image/png" },
+                )
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    onShowMessage(if (saved != null) "Saved to Gallery" else "Could not save to Gallery")
+                }
+            }
+        } else {
+            onShowMessage("Image file not available locally")
+        }
+        Unit
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(c.background),
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
+        ) {
+            // Top Stage: Centered elevated portrait preview card tucked slightly behind the white sheet
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(top = 66.dp),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                if (hasVisualPreview) {
+                    Box(
+                        modifier = Modifier
+                            .width(204.dp)
+                            .height(266.dp)
+                            .shadow(
+                                elevation = 16.dp,
+                                shape = OneUiShapes.TileSmall,
+                                ambientColor = Color(0x28000000),
+                                spotColor = Color(0x28000000),
+                            )
+                            .clip(OneUiShapes.TileSmall)
+                            .background(c.surface)
+                            .recoilClickable(RecoilKind.Card, OneUiShapes.TileSmall) {
+                                showFullScreenPreview = true
+                            },
+                    ) {
+                        AsyncImage(
+                            model = imageModel,
+                            contentDescription = item.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
+
+            // Full-bleed rounded 28dp white sheet (matching Samsung One UI 9.5 detail sheet)
+            val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 520.dp)
+                    .shadow(
+                        elevation = 12.dp,
+                        shape = sheetShape,
+                        ambientColor = Color(0x1A000000),
+                        spotColor = Color(0x1A000000),
+                    )
+                    .clip(sheetShape)
+                    .background(c.surface),
+            ) {
+                // Galaxy AI Aurora Shimmer wash while analysing (reference 00:08.500)
+                if (isAnalyzing) {
+                    GalaxyAiAuroraWash(Modifier.matchParentSize())
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 22.dp, vertical = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    if (isEditing) {
+                        OutlinedTextField(
+                            value = editTitle,
+                            onValueChange = { editTitle = it },
+                            label = { Text("Title") },
+                            shape = OneUiShapes.TileSmall,
+                            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = c.accent, unfocusedBorderColor = c.divider),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = editSummary,
+                            onValueChange = { editSummary = it },
+                            label = { Text("Summary") },
+                            minLines = 2,
+                            shape = OneUiShapes.TileSmall,
+                            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = c.accent, unfocusedBorderColor = c.divider),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (item.type != ItemType.SCREENSHOT && item.type != ItemType.IMAGE) {
+                            OutlinedTextField(
+                                value = editBody,
+                                onValueChange = { editBody = it },
+                                label = { Text(if (item.type == ItemType.VOICE) "Transcript" else "Notes / content") },
+                                minLines = 3,
+                                shape = OneUiShapes.TileSmall,
+                                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = c.accent, unfocusedBorderColor = c.divider),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        OutlinedTextField(
+                            value = editTags,
+                            onValueChange = { editTags = it },
+                            label = { Text("Tags (comma-separated)") },
+                            singleLine = true,
+                            shape = OneUiShapes.TileSmall,
+                            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = c.accent, unfocusedBorderColor = c.divider),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            OneUiCapsuleButton(s.cancel) { isEditing = false }
+                            Spacer(Modifier.width(10.dp))
+                            OneUiCapsuleButton(s.save) {
+                                onSaveEdits(editTitle, editSummary, editBody, editTags)
+                                isEditing = false
+                            }
+                        }
+                    } else {
+                        // Title + Metadata row ("Gallery | Saved 26 Dec, 00:56" + (i) info icon)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = if (isAnalyzing) s.analysing else item.title,
+                                style = OneUi.type.toolbarTitle.copy(fontWeight = FontWeight.Bold),
+                                color = c.onSurface,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val srcLabel = item.sourceAppName.ifBlank { item.type.label }
+                                Text(
+                                    text = "$srcLabel | ${s.savedPrefix} $savedDateText",
+                                    style = OneUi.type.listSecondary,
+                                    color = c.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(
+                                    painter = painterResource(R.drawable.oui_ic_info),
+                                    contentDescription = "Details",
+                                    tint = c.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .recoilClickable(RecoilKind.Button, CircleShape) {
+                                            val info = listOfNotNull(
+                                                collectionName?.let { "Collection: $it" },
+                                                if (item.isPrivate) "Private" else null,
+                                                item.mimeType.takeIf { it.isNotBlank() },
+                                            ).joinToString(" · ").ifBlank { srcLabel }
+                                            onShowMessage(info)
+                                        },
+                                )
+                            }
+                        }
+
+                        // Voice Memo Player (only when raw audio file exists locally)
+                        if (item.type == ItemType.VOICE &&
+                            item.localMediaPath.isNotBlank() &&
+                            File(item.localMediaPath).exists()
+                        ) {
+                            VoicePlayerCard(item = item)
+                        }
+
+                        // Clickable Source URL Pill (Browser / YouTube / Reddit)
+                        if (item.sourceUrl.isNotBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(OneUiShapes.TileSmall)
+                                    .background(c.background)
+                                    .recoilClickable(RecoilKind.Button, OneUiShapes.TileSmall) {
+                                        executeContextualAction(
+                                            context,
+                                            ContextualAction(ContextualActionType.OPEN_URL, "Open", item.sourceUrl),
+                                            onShowMessage,
+                                        )
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.mc_ic_link),
+                                    contentDescription = null,
+                                    tint = c.accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = item.sourceUrl,
+                                    style = OneUi.type.listSecondary,
+                                    color = c.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+
+                        // Animated Summary / Analysing / Retry section (reference 00:07.500 - 00:09.000)
+                        AnimatedContent(
+                            targetState = isAnalyzing,
+                            transitionSpec = {
+                                fadeIn(tween(OneUiDuration.Default, easing = OneUiEasing.Default)) togetherWith
+                                    fadeOut(tween(150))
+                            },
+                            label = "detail_analysis_state",
+                        ) { analyzing ->
+                            if (analyzing) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 56.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    GalaxyAiSparkleIcon(size = 40.dp)
+                                    Text(
+                                        text = s.analysingMemory,
+                                        style = OneUi.type.listSecondary,
+                                        color = c.onSurfaceVariant,
+                                    )
+                                }
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                    // Summary or Error/Choice card
+                                    if (item.aiSummary.isNotBlank()) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(OneUiShapes.TileSmall)
+                                                .background(c.background)
+                                                .padding(16.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Text(
+                                                text = item.aiSummary,
+                                                style = OneUi.type.body,
+                                                color = c.onSurface,
+                                            )
+                                            if (item.tags.isNotEmpty()) {
+                                                FlowRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    item.tags.forEach { tag ->
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .clip(CircleShape)
+                                                                .background(c.surface)
+                                                                .padding(horizontal = 11.dp, vertical = 5.dp),
+                                                        ) {
+                                                            Text("#$tag", style = OneUi.type.caption, color = c.onSurfaceVariant)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.End,
+                                            ) {
+                                                OneUiTextButton(s.refresh, onClick = onAnalyzeWithGemini)
+                                            }
+                                        }
+                                    } else {
+                                        // Clean One UI 9.5 status/retry card (exact match to reference screenshot!)
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(OneUiShapes.TileSmall)
+                                                .background(c.background)
+                                                .padding(16.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.oui_ic_info),
+                                                    contentDescription = null,
+                                                    tint = c.onSurfaceVariant,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(
+                                                    text = when (item.aiStatus) {
+                                                        AiStatus.NEEDS_CHOICE -> s.noChargingDevice
+                                                        AiStatus.FAILED -> s.couldntAnalyse
+                                                        else -> s.notAnalysedYet
+                                                    },
+                                                    style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = c.onSurface,
+                                                )
+                                            }
+                                            Text(
+                                                text = when (item.aiStatus) {
+                                                    AiStatus.NEEDS_CHOICE -> s.noChargingDeviceDesc
+                                                    AiStatus.FAILED -> s.couldntAnalyseDesc
+                                                    else -> s.notAnalysedYetDesc
+                                                },
+                                                style = OneUi.type.listSecondary,
+                                                color = c.onSurfaceVariant,
+                                                modifier = Modifier.padding(start = 26.dp),
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.End,
+                                            ) {
+                                                if (item.aiStatus == AiStatus.NEEDS_CHOICE) {
+                                                    OneUiTextButton(s.choose, onClick = onOpenOffloadChoice)
+                                                } else {
+                                                    OneUiTextButton(
+                                                        text = if (item.aiStatus == AiStatus.FAILED) s.retry else s.analyse,
+                                                        onClick = onAnalyzeWithGemini,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Contextual Actions extracted by Gemini or heuristics
+                                    if (item.contextualActions.isNotEmpty()) {
+                                        Row(
+                                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            item.contextualActions.forEach { action ->
+                                                val iconRes = when (action.type) {
+                                                    ContextualActionType.CALENDAR_EVENT -> R.drawable.mc_ic_calendar
+                                                    ContextualActionType.SAMSUNG_NOTES_LIST -> R.drawable.mc_ic_check
+                                                    ContextualActionType.OPEN_URL -> R.drawable.mc_ic_link
+                                                    ContextualActionType.COPY_CODE -> R.drawable.mc_ic_copy
+                                                    else -> R.drawable.oui_tw_ic_ai_assistant
+                                                }
+                                                Row(
+                                                    modifier = Modifier
+                                                        .clip(CircleShape)
+                                                        .background(c.background)
+                                                        .recoilClickable(RecoilKind.Button, CircleShape) {
+                                                            executeContextualAction(
+                                                                context = context,
+                                                                action = action,
+                                                                sourceItemId = item.id,
+                                                                itemTitle = item.title,
+                                                                onShowMessage = onShowMessage,
+                                                            )
+                                                        }
+                                                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Icon(
+                                                        painter = painterResource(iconRes),
+                                                        contentDescription = null,
+                                                        tint = c.onSurface,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text(action.label, style = OneUi.type.chip, color = c.onSurface)
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Transcript / Body for Voice / Notes / Links / Files
+                                    val showBodyCard = item.bodyText.isNotBlank() &&
+                                        item.type != ItemType.SCREENSHOT &&
+                                        item.type != ItemType.IMAGE
+                                    if (showBodyCard) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(OneUiShapes.TileSmall)
+                                                .background(c.background)
+                                                .padding(16.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    text = if (item.type == ItemType.VOICE) "Transcript" else "Content",
+                                                    style = OneUi.type.sectionLabel,
+                                                    color = c.onSurfaceVariant,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                OneUiTextButton(s.copy) {
+                                                    copyToClipboard(context, item.bodyText)
+                                                    onShowMessage("Copied text")
+                                                }
+                                            }
+                                            Spacer(Modifier.height(6.dp))
+                                            Text(item.bodyText, style = OneUi.type.body, color = c.onSurface)
+                                        }
+                                    }
+
+                                    // Collection chip if assigned
+                                    if (!collectionName.isNullOrBlank()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(c.background)
+                                                .recoilClickable(RecoilKind.Button, CircleShape, onClick = onMoveToCollection)
+                                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.mc_ic_collections),
+                                                contentDescription = null,
+                                                tint = c.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(collectionName, style = OneUi.type.listSecondary, color = c.onSurface)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Floating Top Bar: Circular Back pill (left) + Glass Star & Overflow pill (right)
         if (showBackButton) {
-            OneUiSubpageHeader(
-                title = item.type.label,
-                subtitle = item.sourceAppName.ifBlank { formatRelativeTime(item.createdAtMs) },
-                onBack = onBack,
-                trailing = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .shadow(6.dp, CircleShape, ambientColor = Color(0x1E000000), spotColor = Color(0x1E000000))
+                        .clip(CircleShape)
+                        .background(c.glass)
+                        .recoilClickable(RecoilKind.Button, CircleShape, onClick = onBack),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.mc_ic_back),
+                        contentDescription = "Back",
+                        tint = c.onSurface,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+
+                Spacer(Modifier.weight(1f))
+
+                Box {
+                    Row(
+                        modifier = Modifier
+                            .height(48.dp)
+                            .shadow(6.dp, CircleShape, ambientColor = Color(0x1E000000), spotColor = Color(0x1E000000))
+                            .clip(CircleShape)
+                            .background(c.glass)
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Box(
                             modifier = Modifier
                                 .size(40.dp)
+                                .clip(CircleShape)
                                 .recoilClickable(RecoilKind.Button, CircleShape, onClick = onToggleFavorite),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 painter = painterResource(if (item.isFavorite) R.drawable.mc_ic_star_filled else R.drawable.mc_ic_star),
                                 contentDescription = "Favorite",
-                                tint = if (item.isFavorite) MyCollectionBrand.Orange else c.onSurface,
+                                tint = if (item.isFavorite) c.accent else c.onSurface,
                                 modifier = Modifier.size(22.dp),
                             )
                         }
                         Box(
                             modifier = Modifier
                                 .size(40.dp)
-                                .recoilClickable(RecoilKind.Button, CircleShape) { isEditing = !isEditing },
+                                .clip(CircleShape)
+                                .recoilClickable(RecoilKind.Button, CircleShape) { overflowExpanded = true },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                painter = painterResource(R.drawable.oui_tw_ic_ab_edit_mtrl),
-                                contentDescription = "Edit",
-                                tint = if (isEditing) c.accent else c.onSurface,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .recoilClickable(RecoilKind.Button, CircleShape) {
-                                    shareItem(context, item)
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.mc_ic_share),
-                                contentDescription = "Share",
+                                painter = painterResource(R.drawable.mc_ic_more),
+                                contentDescription = "More options",
                                 tint = c.onSurface,
                                 modifier = Modifier.size(22.dp),
                             )
                         }
                     }
-                },
-            )
-        } else {
-            Spacer(Modifier.height(12.dp))
-        }
 
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = OneUiDimens.PageMargin)
-                .navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            // Media Preview (Screenshot / Image)
-            val imageModel: Any? = when {
-                item.localMediaPath.isNotBlank() && File(item.localMediaPath).exists() -> File(item.localMediaPath)
-                item.mediaUri.isNotBlank() -> Uri.parse(item.mediaUri)
-                else -> null
-            }
-            if ((item.type == ItemType.SCREENSHOT || item.type == ItemType.IMAGE) && imageModel != null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(OneUiShapes.Card)
-                        .background(c.surface),
-                ) {
-                    AsyncImage(
-                        model = imageModel,
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(340.dp),
-                    )
-                }
-            }
-
-            // Voice Memo Player
-            if (item.type == ItemType.VOICE) {
-                VoicePlayerCard(item = item)
-            }
-
-            // Main Title & Metadata Card
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(OneUiShapes.Card)
-                    .background(c.surface)
-                    .padding(18.dp),
-            ) {
-                if (isEditing) {
-                    OutlinedTextField(
-                        value = editTitle,
-                        onValueChange = { editTitle = it },
-                        label = { Text("Title") },
-                        shape = OneUiShapes.TileSmall,
-                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = c.accent, unfocusedBorderColor = c.divider),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = editSummary,
-                        onValueChange = { editSummary = it },
-                        label = { Text("AI Summary") },
-                        minLines = 2,
-                        shape = OneUiShapes.TileSmall,
-                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = c.accent, unfocusedBorderColor = c.divider),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    if (item.type != ItemType.SCREENSHOT && item.type != ItemType.IMAGE) {
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = editBody,
-                            onValueChange = { editBody = it },
-                            label = { Text(if (item.type == ItemType.VOICE) "Transcript" else "Notes / content") },
-                            minLines = 3,
-                            shape = OneUiShapes.TileSmall,
-                            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = c.accent, unfocusedBorderColor = c.divider),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = editTags,
-                        onValueChange = { editTags = it },
-                        label = { Text("Tags (comma-separated)") },
-                        singleLine = true,
-                        shape = OneUiShapes.TileSmall,
-                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = c.accent, unfocusedBorderColor = c.divider),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        OneUiCapsuleButton("Cancel") { isEditing = false }
-                        Spacer(Modifier.width(10.dp))
-                        BrandGradientCapsuleButton(
-                            text = "Save",
+                    DropdownMenu(
+                        expanded = overflowExpanded,
+                        onDismissRequest = { overflowExpanded = false },
+                        containerColor = c.surface,
+                        shape = OneUiShapes.Card,
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(s.edit, style = OneUi.type.listPrimary, color = c.onSurface) },
                             onClick = {
-                                onSaveEdits(editTitle, editSummary, editBody, editTags)
-                                isEditing = false
+                                overflowExpanded = false
+                                isEditing = !isEditing
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(s.share, style = OneUi.type.listPrimary, color = c.onSurface) },
+                            onClick = {
+                                overflowExpanded = false
+                                shareItem(context, item)
+                            },
+                        )
+                        if (hasVisualPreview && !item.isPrivate) {
+                            DropdownMenuItem(
+                                text = { Text(s.saveToGallery, style = OneUi.type.listPrimary, color = c.onSurface) },
+                                onClick = {
+                                    overflowExpanded = false
+                                    saveToGalleryAction()
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text(s.moveToCollection, style = OneUi.type.listPrimary, color = c.onSurface) },
+                            onClick = {
+                                overflowExpanded = false
+                                onMoveToCollection()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (item.isPrivate) s.moveOutOfPrivate else s.moveToPrivate,
+                                    style = OneUi.type.listPrimary,
+                                    color = c.onSurface,
+                                )
+                            },
+                            onClick = {
+                                overflowExpanded = false
+                                onTogglePrivate()
+                            },
+                        )
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            thickness = 0.75.dp,
+                            color = c.divider,
+                        )
+                        DropdownMenuItem(
+                            text = { Text(s.delete, style = OneUi.type.listPrimary, color = c.negative) },
+                            onClick = {
+                                overflowExpanded = false
+                                onMoveToTrash()
                             },
                         )
                     }
-                } else {
-                    Text(item.title, style = OneUi.type.sectionHeader, color = c.onSurface)
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (item.sourceAppName.isNotBlank()) {
-                            MetaBadge(item.sourceAppName, c.accent)
-                        }
-                        if (!collectionName.isNullOrBlank()) {
-                            MetaBadge(collectionName, MyCollectionBrand.Purple)
-                        }
-                        if (item.isPrivate) {
-                            MetaBadge("Private", MyCollectionBrand.Pink)
-                        }
-                        Text(formatRelativeTime(item.createdAtMs), style = OneUi.type.caption, color = c.onSurfaceVariant)
-                    }
-                    if (item.sourceUrl.isNotBlank()) {
-                        Spacer(Modifier.height(12.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(OneUiShapes.TileSmall)
-                                .background(c.background)
-                                .recoilClickable(RecoilKind.Button, OneUiShapes.TileSmall) {
-                                    executeContextualAction(
-                                        context,
-                                        ContextualAction(ContextualActionType.OPEN_URL, "Open", item.sourceUrl),
-                                        onShowMessage,
-                                    )
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.mc_ic_link),
-                                contentDescription = null,
-                                tint = c.accent,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = item.sourceUrl,
-                                style = OneUi.type.listSecondary,
-                                color = c.accent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
                 }
             }
-
-            // Galaxy AI / Gemini Insights Card
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(OneUiShapes.Card)
-                    .background(c.surface)
-                    .border(
-                        width = 1.dp,
-                        brush = MyCollectionBrand.GradientBrush,
-                        shape = OneUiShapes.Card,
-                    )
-                    .padding(18.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.oui_tw_ic_ai_assistant),
-                        contentDescription = null,
-                        tint = MyCollectionBrand.Pink,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "Summary",
-                        style = OneUi.type.body.copy(fontWeight = FontWeight.Bold),
-                        color = c.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (isAnalyzing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MyCollectionBrand.Pink,
-                        )
-                    } else {
-                        OneUiTextButton(
-                            text = if (item.aiSummary.isBlank()) "Analyze" else "Refresh",
-                            onClick = onAnalyzeWithGemini,
-                        )
-                    }
-                }
-                if (item.aiSummary.isNotBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = item.aiSummary,
-                        style = OneUi.type.body,
-                        color = c.onSurface,
-                    )
-                } else if (item.aiStatus == com.nessuno6.mycollection.data.AiStatus.NEEDS_CHOICE && !isAnalyzing) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "No charging paired device was connected to offload this analysis.",
-                        style = OneUi.type.listSecondary,
-                        color = c.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    BrandGradientCapsuleButton(
-                        text = "Choose how to analyze",
-                        onClick = onOpenOffloadChoice,
-                    )
-                }
-
-                if (item.tags.isNotEmpty()) {
-                    Spacer(Modifier.height(12.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        item.tags.forEach { tag ->
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(c.surfaceContainer)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
-                                Text("#$tag", style = OneUi.type.caption, color = c.onSurface)
-                            }
-                        }
-                    }
-                }
-
-                // Contextual Actions extracted by Gemini or heuristics
-                if (item.contextualActions.isNotEmpty()) {
-                    Spacer(Modifier.height(14.dp))
-                    Text("Suggested actions", style = OneUi.type.sectionLabel, color = c.onSurfaceVariant)
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        item.contextualActions.forEach { action ->
-                            val iconRes = when (action.type) {
-                                ContextualActionType.CALENDAR_EVENT -> R.drawable.mc_ic_calendar
-                                ContextualActionType.SAMSUNG_NOTES_LIST -> R.drawable.mc_ic_check
-                                ContextualActionType.OPEN_URL -> R.drawable.mc_ic_link
-                                ContextualActionType.COPY_CODE -> R.drawable.mc_ic_copy
-                                else -> R.drawable.oui_tw_ic_ai_assistant
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(c.background)
-                                    .recoilClickable(RecoilKind.Button, CircleShape) {
-                                        executeContextualAction(
-                                            context = context,
-                                            action = action,
-                                            sourceItemId = item.id,
-                                            itemTitle = item.title,
-                                            onShowMessage = onShowMessage,
-                                        )
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    painter = painterResource(iconRes),
-                                    contentDescription = null,
-                                    tint = c.accent,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(action.label, style = OneUi.type.chip, color = c.onSurface)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Transcript / Body (OCR stays indexed in DB for search & AI, hidden on screenshot/image detail)
-            val showBodyCard = item.bodyText.isNotBlank() &&
-                !isEditing &&
-                item.type != ItemType.SCREENSHOT &&
-                item.type != ItemType.IMAGE
-            if (showBodyCard) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(OneUiShapes.Card)
-                        .background(c.surface)
-                        .padding(18.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = if (item.type == ItemType.VOICE) "Transcript" else "Content",
-                            style = OneUi.type.sectionLabel,
-                            color = c.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                        )
-                        OneUiTextButton("Copy") {
-                            copyToClipboard(context, item.bodyText)
-                            onShowMessage("Copied text")
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text(item.bodyText, style = OneUi.type.body, color = c.onSurface)
-                }
-            }
-
-            // Item management card
-            OneUiCardGroup {
-                OneUiListRow(
-                    title = "Collection",
-                    value = collectionName ?: "Uncategorized",
-                    leadingIcon = painterResource(R.drawable.mc_ic_collections),
-                    leadingCircleColor = MyCollectionBrand.Purple,
-                    showDivider = true,
-                    onClick = onMoveToCollection,
-                )
-                OneUiListRow(
-                    title = if (item.isPrivate) "Move out of Private" else "Move to Private",
-                    leadingIcon = painterResource(R.drawable.mc_ic_lock),
-                    leadingCircleColor = MyCollectionBrand.Pink,
-                    showDivider = true,
-                    onClick = onTogglePrivate,
-                )
-                OneUiListRow(
-                    title = "Delete",
-                    leadingIcon = painterResource(R.drawable.mc_ic_trash),
-                    leadingCircleColor = c.negative,
-                    showDivider = false,
-                    onClick = onMoveToTrash,
-                )
-            }
-            Spacer(Modifier.height(24.dp))
         }
+
+        if (showFullScreenPreview && imageModel != null) {
+            FullScreenMediaPreviewDialog(
+                item = item,
+                imageModel = imageModel,
+                onDismiss = { showFullScreenPreview = false },
+                onOpenUrl = { url ->
+                    executeContextualAction(
+                        context,
+                        ContextualAction(ContextualActionType.OPEN_URL, "Open", url),
+                        onShowMessage,
+                    )
+                },
+                onSaveToGallery = saveToGalleryAction,
+                onShare = { shareItem(context, item) },
+            )
+        }
+    }
+}
+
+@Composable
+internal fun GalaxyAiAuroraWash(modifier: Modifier = Modifier) {
+    val c = OneUi.colors
+    val infinite = rememberInfiniteTransition(label = "galaxy_ai_aurora")
+    val phase by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1800, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "aurora_phase",
+    )
+    val alphaScale = if (c.isDark) 0.34f else 0.48f
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        // Flowing mint-green wave on left/center + sky-blue/indigo wave on right (matching One UI 9.5)
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color(0xFF42E3B4).copy(alpha = alphaScale), // ONEUI-OK: Galaxy AI aurora
+                    Color(0xFF39C8E8).copy(alpha = alphaScale * 0.55f), // ONEUI-OK: Galaxy AI aurora
+                    Color.Transparent,
+                ),
+                center = Offset(w * (0.18f + 0.30f * phase), h * (0.35f + 0.25f * phase)),
+                radius = maxOf(w, h) * 0.85f,
+            ),
+        )
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color(0xFF6B9BFF).copy(alpha = alphaScale), // ONEUI-OK: Galaxy AI aurora
+                    Color(0xFF8C7DFF).copy(alpha = alphaScale * 0.45f), // ONEUI-OK: Galaxy AI aurora
+                    Color.Transparent,
+                ),
+                center = Offset(w * (0.85f - 0.25f * phase), h * (0.20f + 0.35f * phase)),
+                radius = maxOf(w, h) * 0.82f,
+            ),
+        )
+    }
+}
+
+/**
+ * Samsung Galaxy AI 3-star sparkle emblem matching One UI 9.5 motion:
+ * rounded-tip 4-point stars that perform a smooth eased 90° quarter-turn flourish
+ * with staggered twinkle/scale pulses and upright holds (not a continuous fan spin),
+ * swept by Samsung's mint → cyan → blue → indigo gradient.
+ */
+@Composable
+internal fun GalaxyAiSparkleIcon(
+    size: Dp = 20.dp,
+    modifier: Modifier = Modifier,
+) {
+    val infinite = rememberInfiniteTransition(label = "galaxy_ai_sparkle")
+    val flourishEasing = remember { CubicBezierEasing(0.32f, 0f, 0.2f, 1f) }
+    val cycleMs = 2200
+
+    // Main large star (lower-right): holds upright, performs smooth eased 90° quarter-turn + twinkle
+    val mainRotation by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 90f,
+        animationSpec = infiniteRepeatable(
+            animation = keyframes {
+                durationMillis = cycleMs
+                0f at 0
+                0f at 360 using flourishEasing
+                90f at 1160
+                90f at cycleMs
+            },
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "main_star_rotation",
+    )
+    val mainScale by infinite.animateFloat(
+        initialValue = 1f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = keyframes {
+                durationMillis = cycleMs
+                1.0f at 0
+                1.0f at 360 using flourishEasing
+                0.72f at 740 using flourishEasing
+                1.08f at 1120 using flourishEasing
+                1.0f at 1360
+                1.0f at cycleMs
+            },
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "main_star_scale",
+    )
+
+    // Medium satellite star (upper-left): staggered -90° quarter-turn + twinkle
+    val upperRotation by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = -90f,
+        animationSpec = infiniteRepeatable(
+            animation = keyframes {
+                durationMillis = cycleMs
+                0f at 0
+                0f at 620 using flourishEasing
+                -90f at 1420
+                -90f at cycleMs
+            },
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "upper_star_rotation",
+    )
+    val upperScale by infinite.animateFloat(
+        initialValue = 1f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = keyframes {
+                durationMillis = cycleMs
+                1.0f at 0
+                1.0f at 620 using flourishEasing
+                0.66f at 1000 using flourishEasing
+                1.12f at 1380 using flourishEasing
+                1.0f at 1620
+                1.0f at cycleMs
+            },
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "upper_star_scale",
+    )
+
+    // Small satellite star (lower-left): staggered +90° quarter-turn + twinkle
+    val lowerRotation by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 90f,
+        animationSpec = infiniteRepeatable(
+            animation = keyframes {
+                durationMillis = cycleMs
+                0f at 0
+                0f at 880 using flourishEasing
+                90f at 1680
+                90f at cycleMs
+            },
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "lower_star_rotation",
+    )
+    val lowerScale by infinite.animateFloat(
+        initialValue = 1f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = keyframes {
+                durationMillis = cycleMs
+                1.0f at 0
+                1.0f at 880 using flourishEasing
+                0.62f at 1240 using flourishEasing
+                1.14f at 1620 using flourishEasing
+                1.0f at 1860
+                1.0f at cycleMs
+            },
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "lower_star_scale",
+    )
+
+    // Subtle sweeping gradient shift across the emblem
+    val gradientShift by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = cycleMs, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "galaxy_ai_gradient_shift",
+    )
+
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val brush = Brush.linearGradient(
+            colors = listOf(
+                Color(0xFF32D8A8), // ONEUI-OK: Galaxy AI mint
+                Color(0xFF2CC4DE), // ONEUI-OK: Galaxy AI cyan
+                Color(0xFF4C8DFF), // ONEUI-OK: Galaxy AI blue
+                Color(0xFF6B7CFF), // ONEUI-OK: Galaxy AI indigo
+            ),
+            start = Offset(w * (0.05f + 0.25f * gradientShift), h),
+            end = Offset(w * (0.95f - 0.20f * gradientShift), 0f),
+        )
+
+        // Samsung Galaxy AI rounded-tip 4-point star
+        fun drawGalaxyStar(cx: Float, cy: Float, radius: Float, degrees: Float) {
+            if (radius <= 0.5f) return
+            val waist = radius * 0.25f
+            val tip = radius * 0.08f
+            rotate(degrees = degrees, pivot = Offset(cx, cy)) {
+                val path = Path().apply {
+                    // Top rounded tip
+                    moveTo(cx - tip, cy - radius + tip * 0.6f)
+                    quadraticTo(cx, cy - radius - tip * 0.25f, cx + tip, cy - radius + tip * 0.6f)
+                    // Top-right concave waist to right rounded tip
+                    quadraticTo(cx + waist, cy - waist, cx + radius - tip * 0.6f, cy - tip)
+                    quadraticTo(cx + radius + tip * 0.25f, cy, cx + radius - tip * 0.6f, cy + tip)
+                    // Bottom-right concave waist to bottom rounded tip
+                    quadraticTo(cx + waist, cy + waist, cx + tip, cy + radius - tip * 0.6f)
+                    quadraticTo(cx, cy + radius + tip * 0.25f, cx - tip, cy + radius - tip * 0.6f)
+                    // Bottom-left concave waist to left rounded tip
+                    quadraticTo(cx - waist, cy + waist, cx - radius + tip * 0.6f, cy + tip)
+                    quadraticTo(cx - radius - tip * 0.25f, cy, cx - radius + tip * 0.6f, cy - tip)
+                    // Top-left concave waist back to top tip
+                    quadraticTo(cx - waist, cy - waist, cx - tip, cy - radius + tip * 0.6f)
+                    close()
+                }
+                drawPath(path, brush)
+            }
+        }
+
+        // 1. Large main star (lower-right)
+        drawGalaxyStar(
+            cx = w * 0.60f,
+            cy = h * 0.56f,
+            radius = w * 0.34f * mainScale,
+            degrees = mainRotation,
+        )
+        // 2. Medium satellite star (upper-left)
+        drawGalaxyStar(
+            cx = w * 0.26f,
+            cy = h * 0.26f,
+            radius = w * 0.19f * upperScale,
+            degrees = upperRotation,
+        )
+        // 3. Small satellite star (lower-left)
+        drawGalaxyStar(
+            cx = w * 0.24f,
+            cy = h * 0.70f,
+            radius = w * 0.125f * lowerScale,
+            degrees = lowerRotation,
+        )
     }
 }
 
@@ -1171,4 +1648,201 @@ fun shareItem(context: Context, item: CollectionItem) {
         }
     }
     context.startActivity(Intent.createChooser(intent, "Share").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+}
+
+@Composable
+private fun FullScreenMediaPreviewDialog(
+    item: CollectionItem,
+    imageModel: Any,
+    onDismiss: () -> Unit,
+    onOpenUrl: (String) -> Unit,
+    onSaveToGallery: () -> Unit,
+    onShare: () -> Unit,
+) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    var showChrome by remember { mutableStateOf(true) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF010102)),
+        ) {
+            AsyncImage(
+                model = imageModel,
+                contentDescription = item.title,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val nextScale = (scale * zoom).coerceIn(1f, 4f)
+                            scale = nextScale
+                            offset = if (nextScale > 1f) {
+                                offset + pan
+                            } else {
+                                Offset.Zero
+                            }
+                        }
+                    }
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onTap = { showChrome = !showChrome },
+                            onDoubleTap = {
+                                if (scale > 1.2f) {
+                                    scale = 1f
+                                    offset = Offset.Zero
+                                } else {
+                                    scale = 2.5f
+                                }
+                            },
+                        )
+                    }
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = offset.x
+                        translationY = offset.y
+                    },
+            )
+
+            if (showChrome) {
+                val glassBg = Color(0xCC3A3A3D)
+                val iconTint = Color(0xFFFCFCFF)
+
+                // Floating One UI glass top bar
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(glassBg)
+                            .recoilClickable(RecoilKind.Button, CircleShape, onClick = onDismiss),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.mc_ic_back),
+                            contentDescription = "Close preview",
+                            tint = iconTint,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Row(
+                        modifier = Modifier
+                            .height(48.dp)
+                            .clip(CircleShape)
+                            .background(glassBg)
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (item.sourceUrl.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .recoilClickable(RecoilKind.Button, CircleShape) { onOpenUrl(item.sourceUrl) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.mc_ic_link),
+                                    contentDescription = "Open link",
+                                    tint = iconTint,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                        if (!item.isPrivate) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .recoilClickable(RecoilKind.Button, CircleShape, onClick = onSaveToGallery),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.mc_ic_download),
+                                    contentDescription = "Save to Gallery",
+                                    tint = iconTint,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .recoilClickable(RecoilKind.Button, CircleShape, onClick = onShare),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.mc_ic_share),
+                                contentDescription = "Share",
+                                tint = iconTint,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+
+                // Bottom glass caption & clickable source URL pill
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 16.dp)
+                        .clip(OneUiShapes.Card)
+                        .background(glassBg)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    Text(
+                        text = item.title,
+                        style = OneUi.type.body.copy(fontWeight = FontWeight.SemiBold),
+                        color = iconTint,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (item.sourceUrl.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(CircleShape)
+                                .background(Color(0x33FFFFFF))
+                                .recoilClickable(RecoilKind.Button, CircleShape) { onOpenUrl(item.sourceUrl) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.mc_ic_link),
+                                contentDescription = null,
+                                tint = iconTint,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = item.sourceUrl,
+                                style = OneUi.type.listSecondary,
+                                color = iconTint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

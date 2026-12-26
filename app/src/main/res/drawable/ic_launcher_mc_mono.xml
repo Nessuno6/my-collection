@@ -4,7 +4,16 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Monochrome rounded 3D cube with crisp inner Y-ridge cutouts -->
     <path
         android:fillColor="#000000"
-        android:pathData="M39,38h34a7,7 0,0 1,7 7v28a7,7 0,0 1,-7 7H39a7,7 0,0 1,-7 -7V45a7,7 0,0 1,7 -7zM56,47 L53.6,54.6 L46,57 L53.6,59.4 L56,67 L58.4,59.4 L66,57 L58.4,54.6 Z" />
+        android:pathData="M49.5,30.6 Q54,28 58.5,30.6 L72.0,38.4 Q75.2,40.2 76.0,43.0 L55.8,54.4 Q54,55.4 52.2,54.4 L32.0,43.0 Q32.8,40.2 36.0,38.4 Z" />
+    <path
+        android:fillColor="#000000"
+        android:fillAlpha="0.72"
+        android:pathData="M31.5,46.4 L52.4,58.2 L52.4,78.4 Q50.8,78.0 49.5,77.4 L36.0,69.6 Q31.5,67 31.5,61.8 Z" />
+    <path
+        android:fillColor="#000000"
+        android:fillAlpha="0.92"
+        android:pathData="M76.5,46.4 L76.5,61.8 Q76.5,67 72.0,69.6 L58.5,77.4 Q57.2,78.0 55.6,78.4 L55.6,58.2 Z" />
 </vector>

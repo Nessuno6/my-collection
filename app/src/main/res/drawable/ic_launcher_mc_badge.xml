@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="40dp"
+    android:height="40dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <!-- Standalone 40dp My Collection blue-gradient 3D Memory Cube badge for the voice pill -->
+    <path android:pathData="M27.5,8.6 Q32,6 36.5,8.6 L50.0,16.4 Q54.5,19 54.5,24.2 L54.5,39.8 Q54.5,45 50.0,47.6 L36.5,55.4 Q32,58 27.5,55.4 L14.0,47.6 Q9.5,45 9.5,39.8 L9.5,24.2 Q9.5,19 14.0,16.4 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="10"
+                android:startY="8"
+                android:endX="54"
+                android:endY="56"
+                android:type="linear">
+                <item android:color="#4998FF" android:offset="0.0" /> <!-- ONEUI-OK: icon blue gradient -->
+                <item android:color="#2364EE" android:offset="0.52" /> <!-- ONEUI-OK: icon blue gradient -->
+                <item android:color="#163FB8" android:offset="1.0" /> <!-- ONEUI-OK: icon blue gradient -->
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M10.4,20.3 Q9.5,22.0 9.5,24.2 L9.5,39.8 Q9.5,45 14.0,47.6 L27.5,55.4 Q30.0,56.8 32.0,57.0 L32.0,32.0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="9.5"
+                android:startY="20"
+                android:endX="32"
+                android:endY="57"
+                android:type="linear">
+                <item android:color="#53A4FF" android:offset="0.0" /> <!-- ONEUI-OK: icon blue gradient -->
+                <item android:color="#2D74F6" android:offset="0.55" /> <!-- ONEUI-OK: icon blue gradient -->
+                <item android:color="#1B52D4" android:offset="1.0" /> <!-- ONEUI-OK: icon blue gradient -->
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M53.6,20.3 Q54.5,22.0 54.5,24.2 L54.5,39.8 Q54.5,45 50.0,47.6 L36.5,55.4 Q34.0,56.8 32.0,57.0 L32.0,32.0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="32"
+                android:startY="32"
+                android:endX="54.5"
+                android:endY="53"
+                android:type="linear">
+                <item android:color="#2C6CF4" android:offset="0.0" /> <!-- ONEUI-OK: icon blue gradient -->
+                <item android:color="#1B4CC9" android:offset="0.55" /> <!-- ONEUI-OK: icon blue gradient -->
+                <item android:color="#103198" android:offset="1.0" /> <!-- ONEUI-OK: icon blue gradient -->
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M27.5,8.6 Q32,6 36.5,8.6 L50.0,16.4 Q52.5,17.8 53.6,20.3 L34.2,31.4 Q32,32.7 29.8,31.4 L10.4,20.3 Q11.5,17.8 14.0,16.4 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="32"
+                android:startY="6"
+                android:endX="32"
+                android:endY="33"
+                android:type="linear">
+                <item android:color="#BEE8FF" android:offset="0.0" /> <!-- ONEUI-OK: icon blue gradient -->
+                <item android:color="#74BCFF" android:offset="0.55" /> <!-- ONEUI-OK: icon blue gradient -->
+                <item android:color="#3B89FF" android:offset="1.0" /> <!-- ONEUI-OK: icon blue gradient -->
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:pathData="M12.2,21.0 L30.2,31.2 Q32,32.2 33.8,31.2 L51.8,21.0"
+        android:strokeColor="#66E6F6FF"
+        android:strokeWidth="1.2"
+        android:strokeLineCap="round" />
+</vector>

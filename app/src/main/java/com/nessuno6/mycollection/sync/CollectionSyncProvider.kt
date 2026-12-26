@@ -391,6 +391,7 @@ class CollectionSyncProvider : ContentProvider() {
         private val TRUSTED_CALLERS = setOf(
             "com.deangelis.betterecosystemservices.plugin.intelligence",
             "com.deangelis.betterecosystemservices",
+            "com.nessuno6.systemintelligence",
             "com.nessuno6.mycollection",
         )
 

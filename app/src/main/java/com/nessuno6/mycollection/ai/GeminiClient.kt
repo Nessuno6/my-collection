@@ -159,8 +159,12 @@ class GeminiClient(private val context: Context) {
         mediaUri: Uri?,
         mediaKind: String?,
     ): Result<GeminiItemAnalysis> {
+        val langName = com.nessuno6.mycollection.ui.AppLanguage.fromCode(
+            CollectionPreferences(context).appLanguageCode.ifBlank { null },
+        ).promptName
         val prompt = buildString {
             appendLine("You are the Galaxy AI assistant inside Samsung My Collection.")
+            appendLine("Write title, summary, tags, suggestedCollection, and action labels in $langName.")
             appendLine("Analyze this saved item and return ONLY a valid JSON object matching this schema:")
             appendLine(
                 """
@@ -212,8 +216,11 @@ class GeminiClient(private val context: Context) {
         preferPeerOffload: Boolean = false,
         allowLocalFallback: Boolean = true,
     ): Result<ItemAnalysisOutcome> {
+        val langName = com.nessuno6.mycollection.ui.AppLanguage.fromCode(
+            CollectionPreferences(context).appLanguageCode.ifBlank { null },
+        ).promptName
         val systemInstruction = """
-            Analyze a saved mobile screenshot or note. Return ONLY valid JSON.
+            Analyze a saved mobile screenshot or note. Write title, summary, tags, suggestedCollection, and action labels in $langName. Return ONLY valid JSON.
             Schema: {"title":"3-8 word title","summary":"1-2 sentence summary with exact dates/names/numbers","tags":["tag1","tag2","tag3"],"suggestedCollection":"Events|Work|Study|Travel|Receipts|Shopping|Recipes|Notes|Reading List","actions":[{"type":"CALENDAR_EVENT|SAMSUNG_NOTES_LIST|OPEN_URL|OPEN_MAPS|CALL_PHONE|SEND_EMAIL|COPY_CODE","label":"Short action","value":"List title or event title or value","extra":"Newline-separated list items for SAMSUNG_NOTES_LIST, or YYYY-MM-DD HH:mm/location for CALENDAR_EVENT"}]}
             If the text contains a shopping list, grocery list, ingredients, packing list, or to-do list (even across WhatsApp/chat messages), ALWAYS include a SAMSUNG_NOTES_LIST action with clean newline-separated items in extra (strip chat timestamps).
             Example output: {"title":"Grocery Shopping List","summary":"Shopping list including tagliatelle, pancetta, minced meat, sausages, carrots, celery, and tomato pulp.","tags":["shopping list","groceries"],"suggestedCollection":"Shopping","actions":[{"type":"SAMSUNG_NOTES_LIST","label":"Save list to Samsung Notes","value":"Grocery Shopping List","extra":"3 confezioni tagliatelle Conad\n1 confezione pancetta\n3 etti macinato fassona"}]}
@@ -234,8 +241,8 @@ class GeminiClient(private val context: Context) {
         return siClient.runLocalLlmWithMedia(
             system = systemInstruction,
             prompt = prompt,
-            mediaUri = if (mediaKind == "image") mediaUri else null,
-            mediaKind = if (mediaKind == "image") "image" else null,
+            mediaUri = if (mediaKind == "image" || mediaKind == "audio") mediaUri else null,
+            mediaKind = if (mediaKind == "image" || mediaKind == "audio") mediaKind else null,
             preferOvernight = true,
             preferPeerOffload = preferPeerOffload,
             allowLocalFallback = allowLocalFallback,

@@ -73,6 +73,10 @@ data class SiAiConfig(
     val confirmBeforeSend: Boolean = false,
     val localLlmReady: Boolean = false,
     val localLlmName: String = "",
+    val cloudBackupEnabled: Boolean = false,
+    val cloudBackupSignedIn: Boolean = false,
+    val cloudBackupLastMs: Long = 0L,
+    val cloudBackupSummary: String = "",
 ) {
     fun modelSummary(): String =
         if (thinkingLabel.isNotBlank() && !thinkingLabel.equals("Auto", ignoreCase = true) && !geminiModel.startsWith("gemma-", ignoreCase = true)) {
@@ -452,6 +456,10 @@ class SystemIntelligenceClient(private val context: Context) {
                 confirmBeforeSend = b.getBoolean("confirm_before_send", false),
                 localLlmReady = b.getBoolean("local_llm_ready", false),
                 localLlmName = b.getString("local_llm_name").orEmpty(),
+                cloudBackupEnabled = b.getBoolean("cloud_backup_enabled", false),
+                cloudBackupSignedIn = b.getBoolean("cloud_backup_signed_in", false),
+                cloudBackupLastMs = b.getLong("cloud_backup_last_ms", 0L),
+                cloudBackupSummary = b.getString("cloud_backup_summary").orEmpty(),
             )
         }.getOrNull()
     }

@@ -23,6 +23,7 @@
         <package android:name="com.deangelis.betterecosystemservices" />
         <package android:name="com.deangelis.betterecosystemservices.plugin.intelligence" />
         <package android:name="com.samsung.android.app.notes" />
+        <package android:name="com.google.android.apps.docs" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
@@ -52,6 +53,11 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="com.nessuno6.mycollection.ACTION_QUICK_VOICE" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
 
             <!-- Receive shared text, links, images, audio, and documents from any app -->
@@ -86,6 +92,21 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
+        <!-- Bixby-style translucent floating bottom voice capture overlay -->
+        <activity
+            android:name=".capture.VoiceCaptureOverlayActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.MyCollection.VoiceOverlay">
+            <intent-filter>
+                <action android:name="com.nessuno6.mycollection.ACTION_VOICE_OVERLAY" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
         <!-- Quick Settings Tile for instant capture -->
         <service
             android:name=".capture.QuickCaptureTileService"
@@ -104,6 +125,8 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="com.nessuno6.mycollection.ACTION_CAPTURE_AND_ANALYZE" />
+                <action android:name="com.nessuno6.mycollection.ACTION_SAVE_VOICE_NOTE" />
+                <action android:name="com.nessuno6.mycollection.ACTION_SAVE_VOICE_AUDIO" />
             </intent-filter>
         </receiver>
 

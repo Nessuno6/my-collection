@@ -189,6 +189,14 @@ class CollectionPreferences(context: Context) {
         get() = prefs.getBoolean("screen_privacy_private_vault", true)
         set(value) = prefs.edit().putBoolean("screen_privacy_private_vault", value).apply()
 
+    var saveCapturesToGallery: Boolean
+        get() = prefs.getBoolean("save_captures_to_gallery", true)
+        set(value) = prefs.edit().putBoolean("save_captures_to_gallery", value).apply()
+
+    var appLanguageCode: String
+        get() = prefs.getString("app_language_code", "").orEmpty()
+        set(value) = prefs.edit().putString("app_language_code", value).apply()
+
     // ─── AI & API Key Privacy Controls ───────────────────────────────────────────
 
     var aiPrivacyMode: AiPrivacyMode

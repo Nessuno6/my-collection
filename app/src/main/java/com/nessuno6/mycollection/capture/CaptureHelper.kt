@@ -1,9 +1,13 @@
 package com.nessuno6.mycollection.capture
 
+import android.content.ContentValues
 import android.content.Context
 import android.media.MediaRecorder
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import com.nessuno6.mycollection.data.ContextualAction
 import com.nessuno6.mycollection.data.ContextualActionType
@@ -13,6 +17,10 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 data class WebLinkPreview(
@@ -60,7 +68,138 @@ object CaptureHelper {
 
     fun extractFirstUrl(text: String): String {
         val regex = Regex("""https?://[^\s<>"')\]]+""", RegexOption.IGNORE_CASE)
-        return regex.find(text)?.value.orEmpty()
+        return regex.find(text)?.value?.trimEnd('.', ',', ';', ')', ']', '}').orEmpty()
+    }
+
+    fun extractBestUrl(
+        explicitUrl: String = "",
+        text: String = "",
+        actions: List<ContextualAction> = emptyList(),
+    ): String {
+        if (explicitUrl.isNotBlank()) return normalizeUrl(explicitUrl)
+        val fromAction = actions.firstOrNull { it.type == ContextualActionType.OPEN_URL && it.value.isNotBlank() }?.value
+        if (!fromAction.isNullOrBlank()) return normalizeUrl(fromAction)
+        val fromText = extractFirstUrl(text)
+        if (fromText.isNotBlank()) return fromText
+        return ""
+    }
+
+    fun normalizeUrl(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return ""
+        return if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+    }
+
+    /**
+     * Saves a copy of an image/screenshot into the device's Gallery under Pictures/My Collection.
+     * Never call this for Private Vault items.
+     */
+    fun saveImageToGallery(
+        context: Context,
+        sourceFile: File,
+        displayNameHint: String = "",
+        mimeType: String = "image/png",
+    ): Uri? {
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) return null
+        val safeMime = mimeType.ifBlank { "image/png" }
+        val ext = when {
+            safeMime.contains("jpeg", ignoreCase = true) || safeMime.contains("jpg", ignoreCase = true) -> "jpg"
+            safeMime.contains("webp", ignoreCase = true) -> "webp"
+            else -> sourceFile.extension.takeIf { it.length in 2..5 } ?: "png"
+        }
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val base = displayNameHint
+            .replace(Regex("[^a-zA-Z0-9_-]+"), "_")
+            .trim('_')
+            .take(32)
+            .ifBlank { "MyCollection" }
+        val fileName = "${base}_$stamp.$ext"
+
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                    put(MediaStore.Images.Media.MIME_TYPE, safeMime)
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/My Collection")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+                try {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        sourceFile.inputStream().use { ins -> ins.copyTo(out) }
+                    } ?: run {
+                        resolver.delete(uri, null, null)
+                        return null
+                    }
+                    values.clear()
+                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                    uri
+                } catch (t: Throwable) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    throw t
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val picturesDir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                    "My Collection",
+                ).apply { mkdirs() }
+                val dest = File(picturesDir, fileName)
+                sourceFile.copyTo(dest, overwrite = true)
+                MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf(safeMime), null)
+                Uri.fromFile(dest)
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Resolves a YouTube video title (+ optional channel) into a direct watch URL when possible,
+     * falling back to a YouTube search URL if offline or unmatched.
+     */
+    suspend fun resolveYouTubeWatchUrl(title: String, channel: String = ""): String = withContext(Dispatchers.IO) {
+        val query = listOf(title.trim(), channel.trim()).filter { it.isNotBlank() }.joinToString(" ").take(120)
+        if (query.isBlank()) return@withContext ""
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val searchUrl = "https://www.youtube.com/results?search_query=$encoded"
+        runCatching {
+            val conn = (URL(searchUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5_000
+                readTimeout = 5_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15) MyCollection/1.0")
+            }
+            if (conn.responseCode in 200..299) {
+                val html = conn.inputStream.bufferedReader().use { reader ->
+                    val buf = CharArray(131_072)
+                    val read = reader.read(buf)
+                    if (read > 0) String(buf, 0, read) else ""
+                }
+                val videoId = Regex(""""videoId"\s*:\s*"([A-Za-z0-9_-]{11})"""").find(html)?.groupValues?.getOrNull(1)
+                if (!videoId.isNullOrBlank()) {
+                    return@withContext "https://www.youtube.com/watch?v=$videoId"
+                }
+            }
+            searchUrl
+        }.getOrDefault(searchUrl)
+    }
+
+    fun resolveRedditUrl(subreddit: String, postTitle: String = ""): String {
+        val sub = subreddit.trim().removePrefix("/")
+        if (!sub.startsWith("r/", ignoreCase = true)) return ""
+        val cleanTitle = postTitle.trim().take(100)
+        return if (cleanTitle.isNotBlank()) {
+            val encoded = URLEncoder.encode(cleanTitle, "UTF-8")
+            "https://www.reddit.com/$sub/search/?q=$encoded&restrict_sr=1"
+        } else {
+            "https://www.reddit.com/$sub"
+        }
     }
 
     fun extractHeuristicActions(text: String, sourceUrl: String = ""): List<ContextualAction> {

@@ -49,9 +49,24 @@ enum class MainTab(val label: String) {
 
 enum class SubPage {
     NONE,
+    COLLECTIONS_LIST,
+    SEARCH,
+    SETTINGS,
     PRIVATE_VAULT,
     RECYCLE_BIN,
     COLLECTION_DETAIL,
+}
+
+enum class SearchTimeFilter(val label: String) {
+    TODAY("Today"),
+    YESTERDAY("Yesterday"),
+    LAST_7_DAYS("Last 7 days"),
+    LAST_30_DAYS("Last 30 days"),
+}
+
+enum class HomeSortOrder {
+    DATE_CREATED,
+    TITLE_AZ,
 }
 
 enum class OffloadFallbackChoice {
@@ -70,6 +85,9 @@ data class MyCollectionUiState(
     val collections: List<SmartCollection> = emptyList(),
     val selectedTypeFilter: ItemType? = null,
     val selectedSourceAppFilter: String? = null,
+    val searchTimeFilter: SearchTimeFilter? = null,
+    val sortOrder: HomeSortOrder = HomeSortOrder.DATE_CREATED,
+    val groupByDate: Boolean = false,
     val selectedItemId: String? = null,
     val selectedCollectionId: String? = null,
     val selectionMode: Boolean = false,
@@ -104,6 +122,8 @@ data class MyCollectionUiState(
     val autoAnalyzeOnCapture: Boolean = true,
     val includeSiInAskAi: Boolean = true,
     val screenPrivacyInPrivateVault: Boolean = true,
+    val saveCapturesToGallery: Boolean = true,
+    val appLanguage: AppLanguage = AppLanguage.ENGLISH,
     val dismissedSetupBanner: Boolean = false,
     // Updates
     val updateInfo: UpdateInfo? = null,
@@ -206,6 +226,8 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                     autoAnalyzeOnCapture = prefs.autoAnalyzeOnCapture,
                     includeSiInAskAi = prefs.includeSystemIntelligenceInAskAi,
                     screenPrivacyInPrivateVault = prefs.screenPrivacyInPrivateVault,
+                    saveCapturesToGallery = prefs.saveCapturesToGallery,
+                    appLanguage = AppLanguage.fromCode(prefs.appLanguageCode.ifBlank { null }),
                     lastUpdateCheckMs = prefs.lastUpdateCheckMs,
                 )
             }
@@ -245,6 +267,18 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
 
     fun setSourceAppFilter(appName: String?) {
         _state.update { it.copy(selectedSourceAppFilter = if (it.selectedSourceAppFilter == appName) null else appName) }
+    }
+
+    fun setSearchTimeFilter(filter: SearchTimeFilter?) {
+        _state.update { it.copy(searchTimeFilter = if (it.searchTimeFilter == filter) null else filter) }
+    }
+
+    fun setSortOrder(order: HomeSortOrder) {
+        _state.update { it.copy(sortOrder = order) }
+    }
+
+    fun toggleGroupByDate() {
+        _state.update { it.copy(groupByDate = !it.groupByDate) }
     }
 
     fun toggleSelectionMode(enabled: Boolean) {
@@ -527,6 +561,24 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
             val canAnalyze = gemini.canAnalyze()
             val runNow = (forceAnalyze || mode != CaptureAnalysisMode.OVERNIGHT) && canAnalyze
             val queueOvernight = !forceAnalyze && mode == CaptureAnalysisMode.OVERNIGHT && canAnalyze
+            val localPath = copied?.first.orEmpty()
+            val galleryUri = if (!isPrivate &&
+                prefs.saveCapturesToGallery &&
+                (type == ItemType.SCREENSHOT || type == ItemType.IMAGE) &&
+                !sourceAppName.equals("Gallery", ignoreCase = true) &&
+                localPath.isNotBlank()
+            ) {
+                withContext(Dispatchers.IO) {
+                    CaptureHelper.saveImageToGallery(
+                        context = ctx,
+                        sourceFile = File(localPath),
+                        displayNameHint = displayName.substringBeforeLast('.').ifBlank { sourceAppName.ifBlank { type.label } },
+                        mimeType = mime.ifBlank { "image/png" },
+                    )?.toString().orEmpty()
+                }
+            } else {
+                ""
+            }
             val item = CollectionItem(
                 id = "item_${UUID.randomUUID().toString().take(12)}",
                 type = type,
@@ -546,8 +598,8 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                     }
                 },
                 sourceAppPackage = sourceAppPackage,
-                mediaUri = uri.toString(),
-                localMediaPath = copied?.first.orEmpty(),
+                mediaUri = galleryUri.ifBlank { uri.toString() },
+                localMediaPath = localPath,
                 mimeType = mime,
                 isPrivate = isPrivate,
                 aiStatus = if (runNow || queueOvernight) AiStatus.PENDING else AiStatus.LOCAL_ONLY,
@@ -648,10 +700,16 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                             .take(8)
 
                         finalTitle = analysis.title.trim().ifBlank { item.title }
+                        val finalSourceUrl = CaptureHelper.extractBestUrl(
+                            explicitUrl = item.sourceUrl,
+                            text = mergedBody,
+                            actions = mappedActions,
+                        )
                         val updated = item.copy(
                             title = finalTitle,
                             aiSummary = analysis.summary.trim().ifBlank { item.aiSummary },
                             bodyText = mergedBody,
+                            sourceUrl = finalSourceUrl,
                             tags = mergedTags,
                             contextualActions = mappedActions,
                             collectionId = targetCollectionId,
@@ -1197,6 +1255,16 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
     fun setScreenPrivacyInPrivateVault(enabled: Boolean) {
         prefs.screenPrivacyInPrivateVault = enabled
         _state.update { it.copy(screenPrivacyInPrivateVault = enabled) }
+    }
+
+    fun setSaveCapturesToGallery(enabled: Boolean) {
+        prefs.saveCapturesToGallery = enabled
+        _state.update { it.copy(saveCapturesToGallery = enabled) }
+    }
+
+    fun setAppLanguage(language: AppLanguage) {
+        prefs.appLanguageCode = language.code
+        _state.update { it.copy(appLanguage = language) }
     }
 
     // ─── Auto-Updates ────────────────────────────────────────────────────────────
