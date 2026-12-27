@@ -9,16 +9,20 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.provider.CalendarContract
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -61,6 +65,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -75,7 +80,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -101,7 +105,11 @@ import com.nessuno6.mycollection.data.ContextualActionType
 import com.nessuno6.mycollection.si.SystemIntelligenceClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import com.nessuno6.mycollection.data.ItemType
 import com.nessuno6.mycollection.data.SmartCollection
 import com.nessuno6.mycollection.oneui.OneUi
@@ -240,9 +248,14 @@ fun ItemDetailPane(
                     .clip(sheetShape)
                     .background(c.surface),
             ) {
-                // Galaxy AI Aurora Shimmer wash while analysing (reference 00:08.500)
-                if (isAnalyzing) {
-                    GalaxyAiAuroraWash(Modifier.matchParentSize())
+                // Galaxy AI Aurora Shimmer wash smoothly blooming across the sheet while analysing
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isAnalyzing,
+                    enter = fadeIn(tween(400, easing = OneUiEasing.Default)),
+                    exit = fadeOut(tween(250, easing = OneUiEasing.Default)),
+                    modifier = Modifier.matchParentSize(),
+                ) {
+                    GalaxyAiAuroraWash(Modifier.fillMaxSize())
                 }
 
                 Column(
@@ -301,11 +314,20 @@ fun ItemDetailPane(
                     } else {
                         // Title + Metadata row ("Gallery | Saved 26 Dec, 00:56" + (i) info icon)
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = if (isAnalyzing) s.analysing else item.title,
-                                style = OneUi.type.toolbarTitle.copy(fontWeight = FontWeight.Bold),
-                                color = c.onSurface,
-                            )
+                            AnimatedContent(
+                                targetState = if (isAnalyzing) s.analysing else item.title,
+                                transitionSpec = {
+                                    fadeIn(tween(150, easing = OneUiEasing.Default)) togetherWith
+                                        fadeOut(tween(100))
+                                },
+                                label = "detail_title_state",
+                            ) { headerTitle ->
+                                Text(
+                                    text = headerTitle,
+                                    style = OneUi.type.toolbarTitle.copy(fontWeight = FontWeight.Bold),
+                                    color = c.onSurface,
+                                )
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -377,31 +399,22 @@ fun ItemDetailPane(
                             }
                         }
 
-                        // Animated Summary / Analysing / Retry section (reference 00:07.500 - 00:09.000)
-                        AnimatedContent(
-                            targetState = isAnalyzing,
-                            transitionSpec = {
-                                fadeIn(tween(OneUiDuration.Default, easing = OneUiEasing.Default)) togetherWith
-                                    fadeOut(tween(150))
-                            },
-                            label = "detail_analysis_state",
-                        ) { analyzing ->
-                            if (analyzing) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 56.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    GalaxyAiSparkleIcon(size = 40.dp)
-                                    Text(
-                                        text = s.analysingMemory,
-                                        style = OneUi.type.listSecondary,
-                                        color = c.onSurfaceVariant,
-                                    )
-                                }
-                            } else {
+                        // Choreographed Summary/Retry <-> Analysing transition (Samsung One UI 9.5):
+                        // Card expands at top on finish, pushing the sparkle + label smoothly down as they fade out.
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            AnimatedVisibility(
+                                visible = !isAnalyzing,
+                                enter = fadeIn(tween(200, easing = OneUiEasing.Default)) +
+                                    expandVertically(
+                                        animationSpec = tween(250, easing = OneUiEasing.Default),
+                                        expandFrom = Alignment.Top,
+                                    ),
+                                exit = fadeOut(tween(100)) +
+                                    shrinkVertically(
+                                        animationSpec = tween(200, easing = OneUiEasing.Default),
+                                        shrinkTowards = Alignment.Top,
+                                    ),
+                            ) {
                                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                                     // Summary or Error/Choice card
                                     if (item.aiSummary.isNotBlank()) {
@@ -593,6 +606,34 @@ fun ItemDetailPane(
                                     }
                                 }
                             }
+
+                            AnimatedVisibility(
+                                visible = isAnalyzing,
+                                enter = fadeIn(tween(200, easing = OneUiEasing.Default)),
+                                exit = fadeOut(tween(250, easing = OneUiEasing.Default)) +
+                                    slideOutVertically(tween(250, easing = OneUiEasing.Default)) { it / 4 },
+                            ) {
+                                val labelAlpha = remember { Animatable(0f) }
+                                LaunchedEffect(Unit) {
+                                    delay(50)
+                                    labelAlpha.animateTo(1f, tween(200, easing = OneUiEasing.Default))
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 112.dp, bottom = 56.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    GalaxyAiSparkleIcon(size = 46.dp)
+                                    Text(
+                                        text = s.analysingMemory,
+                                        style = OneUi.type.body,
+                                        color = c.onSurfaceVariant,
+                                        modifier = Modifier.graphicsLayer { alpha = labelAlpha.value },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -628,107 +669,121 @@ fun ItemDetailPane(
 
                 Spacer(Modifier.weight(1f))
 
-                Box {
-                    Row(
-                        modifier = Modifier
-                            .height(48.dp)
-                            .shadow(6.dp, CircleShape, ambientColor = Color(0x1E000000), spotColor = Color(0x1E000000))
-                            .clip(CircleShape)
-                            .background(c.glass)
-                            .padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
+                // Top-right Star + Overflow pill smoothly dissolves away during analysing (matching One UI 9.5)
+                val pillIconAlpha by animateFloatAsState(
+                    targetValue = if (isAnalyzing) 0f else 1f,
+                    animationSpec = tween(100, easing = OneUiEasing.Default),
+                    label = "detail_pill_icon_alpha",
+                )
+                AnimatedVisibility(
+                    visible = !isAnalyzing,
+                    enter = fadeIn(tween(200, easing = OneUiEasing.Default)),
+                    exit = fadeOut(tween(150, easing = OneUiEasing.Default)),
+                ) {
+                    Box {
+                        Row(
                             modifier = Modifier
-                                .size(40.dp)
+                                .height(48.dp)
+                                .shadow(6.dp, CircleShape, ambientColor = Color(0x1E000000), spotColor = Color(0x1E000000))
                                 .clip(CircleShape)
-                                .recoilClickable(RecoilKind.Button, CircleShape, onClick = onToggleFavorite),
-                            contentAlignment = Alignment.Center,
+                                .background(c.glass)
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                painter = painterResource(if (item.isFavorite) R.drawable.mc_ic_star_filled else R.drawable.mc_ic_star),
-                                contentDescription = "Favorite",
-                                tint = if (item.isFavorite) c.accent else c.onSurface,
-                                modifier = Modifier.size(22.dp),
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .graphicsLayer { alpha = pillIconAlpha }
+                                    .recoilClickable(RecoilKind.Button, CircleShape, onClick = onToggleFavorite),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    painter = painterResource(if (item.isFavorite) R.drawable.mc_ic_star_filled else R.drawable.mc_ic_star),
+                                    contentDescription = "Favorite",
+                                    tint = if (item.isFavorite) c.accent else c.onSurface,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .graphicsLayer { alpha = pillIconAlpha }
+                                    .recoilClickable(RecoilKind.Button, CircleShape) { overflowExpanded = true },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.mc_ic_more),
+                                    contentDescription = "More options",
+                                    tint = c.onSurface,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
                         }
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .recoilClickable(RecoilKind.Button, CircleShape) { overflowExpanded = true },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.mc_ic_more),
-                                contentDescription = "More options",
-                                tint = c.onSurface,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                    }
 
-                    DropdownMenu(
-                        expanded = overflowExpanded,
-                        onDismissRequest = { overflowExpanded = false },
-                        containerColor = c.surface,
-                        shape = OneUiShapes.Card,
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(s.edit, style = OneUi.type.listPrimary, color = c.onSurface) },
-                            onClick = {
-                                overflowExpanded = false
-                                isEditing = !isEditing
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(s.share, style = OneUi.type.listPrimary, color = c.onSurface) },
-                            onClick = {
-                                overflowExpanded = false
-                                shareItem(context, item)
-                            },
-                        )
-                        if (hasVisualPreview && !item.isPrivate) {
+                        DropdownMenu(
+                            expanded = overflowExpanded,
+                            onDismissRequest = { overflowExpanded = false },
+                            containerColor = c.surface,
+                            shape = OneUiShapes.Card,
+                        ) {
                             DropdownMenuItem(
-                                text = { Text(s.saveToGallery, style = OneUi.type.listPrimary, color = c.onSurface) },
+                                text = { Text(s.edit, style = OneUi.type.listPrimary, color = c.onSurface) },
                                 onClick = {
                                     overflowExpanded = false
-                                    saveToGalleryAction()
+                                    isEditing = !isEditing
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(s.share, style = OneUi.type.listPrimary, color = c.onSurface) },
+                                onClick = {
+                                    overflowExpanded = false
+                                    shareItem(context, item)
+                                },
+                            )
+                            if (hasVisualPreview && !item.isPrivate) {
+                                DropdownMenuItem(
+                                    text = { Text(s.saveToGallery, style = OneUi.type.listPrimary, color = c.onSurface) },
+                                    onClick = {
+                                        overflowExpanded = false
+                                        saveToGalleryAction()
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text(s.moveToCollection, style = OneUi.type.listPrimary, color = c.onSurface) },
+                                onClick = {
+                                    overflowExpanded = false
+                                    onMoveToCollection()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (item.isPrivate) s.moveOutOfPrivate else s.moveToPrivate,
+                                        style = OneUi.type.listPrimary,
+                                        color = c.onSurface,
+                                    )
+                                },
+                                onClick = {
+                                    overflowExpanded = false
+                                    onTogglePrivate()
+                                },
+                            )
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                                thickness = 0.75.dp,
+                                color = c.divider,
+                            )
+                            DropdownMenuItem(
+                                text = { Text(s.delete, style = OneUi.type.listPrimary, color = c.negative) },
+                                onClick = {
+                                    overflowExpanded = false
+                                    onMoveToTrash()
                                 },
                             )
                         }
-                        DropdownMenuItem(
-                            text = { Text(s.moveToCollection, style = OneUi.type.listPrimary, color = c.onSurface) },
-                            onClick = {
-                                overflowExpanded = false
-                                onMoveToCollection()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    if (item.isPrivate) s.moveOutOfPrivate else s.moveToPrivate,
-                                    style = OneUi.type.listPrimary,
-                                    color = c.onSurface,
-                                )
-                            },
-                            onClick = {
-                                overflowExpanded = false
-                                onTogglePrivate()
-                            },
-                        )
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                            thickness = 0.75.dp,
-                            color = c.divider,
-                        )
-                        DropdownMenuItem(
-                            text = { Text(s.delete, style = OneUi.type.listPrimary, color = c.negative) },
-                            onClick = {
-                                overflowExpanded = false
-                                onMoveToTrash()
-                            },
-                        )
                     }
                 }
             }
@@ -757,50 +812,97 @@ fun ItemDetailPane(
 internal fun GalaxyAiAuroraWash(modifier: Modifier = Modifier) {
     val c = OneUi.colors
     val infinite = rememberInfiniteTransition(label = "galaxy_ai_aurora")
+    val auroraCycleMs = 2400
     val phase by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1800, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
+            animation = tween(durationMillis = auroraCycleMs, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
         ),
         label = "aurora_phase",
     )
-    val alphaScale = if (c.isDark) 0.34f else 0.48f
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        // Flowing mint-green wave on left/center + sky-blue/indigo wave on right (matching One UI 9.5)
+        val angle = (2.0 * PI * phase).toFloat()
+        val driftX = cos(angle)
+        val driftY = sin(angle)
+
+        // Airy pastel mint-green silk wash sweeping the left / lower-left (matching One UI 9.5)
         drawRect(
             brush = Brush.radialGradient(
-                colors = listOf(
-                    Color(0xFF42E3B4).copy(alpha = alphaScale), // ONEUI-OK: Galaxy AI aurora
-                    Color(0xFF39C8E8).copy(alpha = alphaScale * 0.55f), // ONEUI-OK: Galaxy AI aurora
-                    Color.Transparent,
-                ),
-                center = Offset(w * (0.18f + 0.30f * phase), h * (0.35f + 0.25f * phase)),
-                radius = maxOf(w, h) * 0.85f,
+                colors = if (c.isDark) {
+                    listOf(
+                        Color(0xFF32D8A8).copy(alpha = 0.24f), // ONEUI-OK: Galaxy AI aurora
+                        Color(0xFF39C8E8).copy(alpha = 0.11f), // ONEUI-OK: Galaxy AI aurora
+                        Color.Transparent,
+                    )
+                } else {
+                    listOf(
+                        Color(0xFF9DF2CE).copy(alpha = 0.42f), // ONEUI-OK: Galaxy AI aurora
+                        Color(0xFFC5F9E2).copy(alpha = 0.24f), // ONEUI-OK: Galaxy AI aurora
+                        Color.Transparent,
+                    )
+                },
+                center = Offset(w * (0.14f + 0.14f * driftX), h * (0.50f + 0.12f * driftY)),
+                radius = maxOf(w, h) * 0.88f,
             ),
         )
+        // Soft periwinkle / sky-blue glow floating across the upper-right
         drawRect(
             brush = Brush.radialGradient(
-                colors = listOf(
-                    Color(0xFF6B9BFF).copy(alpha = alphaScale), // ONEUI-OK: Galaxy AI aurora
-                    Color(0xFF8C7DFF).copy(alpha = alphaScale * 0.45f), // ONEUI-OK: Galaxy AI aurora
-                    Color.Transparent,
-                ),
-                center = Offset(w * (0.85f - 0.25f * phase), h * (0.20f + 0.35f * phase)),
-                radius = maxOf(w, h) * 0.82f,
+                colors = if (c.isDark) {
+                    listOf(
+                        Color(0xFF528BFF).copy(alpha = 0.26f), // ONEUI-OK: Galaxy AI aurora
+                        Color(0xFF7B88FF).copy(alpha = 0.12f), // ONEUI-OK: Galaxy AI aurora
+                        Color.Transparent,
+                    )
+                } else {
+                    listOf(
+                        Color(0xFFAEC8FF).copy(alpha = 0.44f), // ONEUI-OK: Galaxy AI aurora
+                        Color(0xFFD2E2FF).copy(alpha = 0.22f), // ONEUI-OK: Galaxy AI aurora
+                        Color.Transparent,
+                    )
+                },
+                center = Offset(w * (0.86f - 0.14f * driftX), h * (0.18f + 0.10f * driftY)),
+                radius = maxOf(w, h) * 0.84f,
+            ),
+        )
+        // Delicate cyan bridge drifting across the upper-center
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = if (c.isDark) {
+                    listOf(
+                        Color(0xFF39C8E8).copy(alpha = 0.14f), // ONEUI-OK: Galaxy AI aurora
+                        Color.Transparent,
+                    )
+                } else {
+                    listOf(
+                        Color(0xFFB3EBFA).copy(alpha = 0.26f), // ONEUI-OK: Galaxy AI aurora
+                        Color.Transparent,
+                    )
+                },
+                center = Offset(w * (0.50f + 0.16f * driftY), h * (0.28f - 0.08f * driftX)),
+                radius = maxOf(w, h) * 0.65f,
+            ),
+        )
+        // Gentle melt into the sheet surface along the lower third so text & bottom remain airy
+        drawRect(
+            brush = Brush.verticalGradient(
+                0f to Color.Transparent,
+                0.68f to Color.Transparent,
+                1f to c.surface.copy(alpha = 0.72f),
             ),
         )
     }
 }
 
 /**
- * Samsung Galaxy AI 3-star sparkle emblem matching One UI 9.5 motion:
- * rounded-tip 4-point stars that perform a smooth eased 90° quarter-turn flourish
- * with staggered twinkle/scale pulses and upright holds (not a continuous fan spin),
- * swept by Samsung's mint → cyan → blue → indigo gradient.
+ * Samsung Galaxy AI upright morphing 4-star sparkle emblem matching One UI 9.5:
+ * Stars remain strictly upright (0°) and smoothly exchange dominance in a continuous
+ * breathing wave (Right-large ↔ Top-Left-large) while a tiny mint accent sparkle twinkles
+ * alternately at bottom-right and upper-left, swept by Samsung's mint → cyan → royal-blue gradient.
  */
 @Composable
 internal fun GalaxyAiSparkleIcon(
@@ -808,184 +910,96 @@ internal fun GalaxyAiSparkleIcon(
     modifier: Modifier = Modifier,
 ) {
     val infinite = rememberInfiniteTransition(label = "galaxy_ai_sparkle")
-    val flourishEasing = remember { CubicBezierEasing(0.32f, 0f, 0.2f, 1f) }
-    val cycleMs = 2200
-
-    // Main large star (lower-right): holds upright, performs smooth eased 90° quarter-turn + twinkle
-    val mainRotation by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 90f,
-        animationSpec = infiniteRepeatable(
-            animation = keyframes {
-                durationMillis = cycleMs
-                0f at 0
-                0f at 360 using flourishEasing
-                90f at 1160
-                90f at cycleMs
-            },
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "main_star_rotation",
-    )
-    val mainScale by infinite.animateFloat(
-        initialValue = 1f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = keyframes {
-                durationMillis = cycleMs
-                1.0f at 0
-                1.0f at 360 using flourishEasing
-                0.72f at 740 using flourishEasing
-                1.08f at 1120 using flourishEasing
-                1.0f at 1360
-                1.0f at cycleMs
-            },
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "main_star_scale",
-    )
-
-    // Medium satellite star (upper-left): staggered -90° quarter-turn + twinkle
-    val upperRotation by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = -90f,
-        animationSpec = infiniteRepeatable(
-            animation = keyframes {
-                durationMillis = cycleMs
-                0f at 0
-                0f at 620 using flourishEasing
-                -90f at 1420
-                -90f at cycleMs
-            },
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "upper_star_rotation",
-    )
-    val upperScale by infinite.animateFloat(
-        initialValue = 1f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = keyframes {
-                durationMillis = cycleMs
-                1.0f at 0
-                1.0f at 620 using flourishEasing
-                0.66f at 1000 using flourishEasing
-                1.12f at 1380 using flourishEasing
-                1.0f at 1620
-                1.0f at cycleMs
-            },
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "upper_star_scale",
-    )
-
-    // Small satellite star (lower-left): staggered +90° quarter-turn + twinkle
-    val lowerRotation by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 90f,
-        animationSpec = infiniteRepeatable(
-            animation = keyframes {
-                durationMillis = cycleMs
-                0f at 0
-                0f at 880 using flourishEasing
-                90f at 1680
-                90f at cycleMs
-            },
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "lower_star_rotation",
-    )
-    val lowerScale by infinite.animateFloat(
-        initialValue = 1f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = keyframes {
-                durationMillis = cycleMs
-                1.0f at 0
-                1.0f at 880 using flourishEasing
-                0.62f at 1240 using flourishEasing
-                1.14f at 1620 using flourishEasing
-                1.0f at 1860
-                1.0f at cycleMs
-            },
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "lower_star_scale",
-    )
-
-    // Subtle sweeping gradient shift across the emblem
-    val gradientShift by infinite.animateFloat(
+    val sparkleCycleMs = 1500
+    val p by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = cycleMs, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
+            animation = tween(durationMillis = sparkleCycleMs, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
         ),
-        label = "galaxy_ai_gradient_shift",
+        label = "galaxy_ai_phase",
     )
 
     Canvas(modifier = modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
+        val twoPi = (2.0 * PI).toFloat()
+
+        fun lerpF(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+
+        // Smooth complementary size-exchange waves (Right star dominant at p=0, Top-Left dominant at p=0.5)
+        val wRight = 0.5f * (1f + cos(twoPi * p))
+        val wTopLeft = 1f - wRight
+        val wBottomLeft = 0.5f * (1f + cos(twoPi * (p - 0.18f)))
+        val gradWave = 0.5f * (1f + sin(twoPi * p))
+
+        // Diagonal mint-teal (top-left) -> cyan -> Galaxy AI royal blue (bottom-right)
         val brush = Brush.linearGradient(
             colors = listOf(
-                Color(0xFF32D8A8), // ONEUI-OK: Galaxy AI mint
-                Color(0xFF2CC4DE), // ONEUI-OK: Galaxy AI cyan
-                Color(0xFF4C8DFF), // ONEUI-OK: Galaxy AI blue
-                Color(0xFF6B7CFF), // ONEUI-OK: Galaxy AI indigo
+                Color(0xFF2AD2A2), // ONEUI-OK: Galaxy AI mint
+                Color(0xFF2EA9EB), // ONEUI-OK: Galaxy AI cyan
+                Color(0xFF3376FF), // ONEUI-OK: Galaxy AI blue
             ),
-            start = Offset(w * (0.05f + 0.25f * gradientShift), h),
-            end = Offset(w * (0.95f - 0.20f * gradientShift), 0f),
+            start = Offset(w * (0.14f + 0.10f * gradWave), h * (0.10f + 0.08f * gradWave)),
+            end = Offset(w * (0.86f - 0.08f * gradWave), h * (0.88f - 0.08f * gradWave)),
         )
 
-        // Samsung Galaxy AI rounded-tip 4-point star
-        fun drawGalaxyStar(cx: Float, cy: Float, radius: Float, degrees: Float) {
-            if (radius <= 0.5f) return
-            val waist = radius * 0.25f
-            val tip = radius * 0.08f
-            rotate(degrees = degrees, pivot = Offset(cx, cy)) {
-                val path = Path().apply {
-                    // Top rounded tip
-                    moveTo(cx - tip, cy - radius + tip * 0.6f)
-                    quadraticTo(cx, cy - radius - tip * 0.25f, cx + tip, cy - radius + tip * 0.6f)
-                    // Top-right concave waist to right rounded tip
-                    quadraticTo(cx + waist, cy - waist, cx + radius - tip * 0.6f, cy - tip)
-                    quadraticTo(cx + radius + tip * 0.25f, cy, cx + radius - tip * 0.6f, cy + tip)
-                    // Bottom-right concave waist to bottom rounded tip
-                    quadraticTo(cx + waist, cy + waist, cx + tip, cy + radius - tip * 0.6f)
-                    quadraticTo(cx, cy + radius + tip * 0.25f, cx - tip, cy + radius - tip * 0.6f)
-                    // Bottom-left concave waist to left rounded tip
-                    quadraticTo(cx - waist, cy + waist, cx - radius + tip * 0.6f, cy + tip)
-                    quadraticTo(cx - radius - tip * 0.25f, cy, cx - radius + tip * 0.6f, cy - tip)
-                    // Top-left concave waist back to top tip
-                    quadraticTo(cx - waist, cy - waist, cx - tip, cy - radius + tip * 0.6f)
-                    close()
-                }
-                drawPath(path, brush)
+        // Upright Samsung Galaxy AI 4-point star with smooth concave waist and slightly rounded tips
+        fun drawUprightGalaxyStar(cx: Float, cy: Float, radius: Float) {
+            if (radius <= 0.6f) return
+            val waist = radius * 0.23f
+            val tip = radius * 0.065f
+            val path = Path().apply {
+                moveTo(cx - tip, cy - radius + tip * 0.6f)
+                quadraticTo(cx, cy - radius - tip * 0.25f, cx + tip, cy - radius + tip * 0.6f)
+                quadraticTo(cx + waist, cy - waist, cx + radius - tip * 0.6f, cy - tip)
+                quadraticTo(cx + radius + tip * 0.25f, cy, cx + radius - tip * 0.6f, cy + tip)
+                quadraticTo(cx + waist, cy + waist, cx + tip, cy + radius - tip * 0.6f)
+                quadraticTo(cx, cy + radius + tip * 0.25f, cx - tip, cy + radius - tip * 0.6f)
+                quadraticTo(cx - waist, cy + waist, cx - radius + tip * 0.6f, cy + tip)
+                quadraticTo(cx - radius - tip * 0.25f, cy, cx - radius + tip * 0.6f, cy - tip)
+                quadraticTo(cx - waist, cy - waist, cx - tip, cy - radius + tip * 0.6f)
+                close()
             }
+            drawPath(path, brush)
         }
 
-        // 1. Large main star (lower-right)
-        drawGalaxyStar(
-            cx = w * 0.60f,
-            cy = h * 0.56f,
-            radius = w * 0.34f * mainScale,
-            degrees = mainRotation,
+        // 1. Right star: large at p=0, shrinks to small accent at p=0.5
+        drawUprightGalaxyStar(
+            cx = w * lerpF(0.68f, 0.58f, wRight),
+            cy = h * lerpF(0.56f, 0.52f, wRight),
+            radius = w * lerpF(0.14f, 0.34f, wRight),
         )
-        // 2. Medium satellite star (upper-left)
-        drawGalaxyStar(
-            cx = w * 0.26f,
-            cy = h * 0.26f,
-            radius = w * 0.19f * upperScale,
-            degrees = upperRotation,
+        // 2. Top-Left star: small mint star at p=0, swells to dominant star at p=0.5
+        drawUprightGalaxyStar(
+            cx = w * lerpF(0.38f, 0.44f, wTopLeft),
+            cy = h * lerpF(0.27f, 0.37f, wTopLeft),
+            radius = w * lerpF(0.13f, 0.31f, wTopLeft),
         )
-        // 3. Small satellite star (lower-left)
-        drawGalaxyStar(
-            cx = w * 0.24f,
-            cy = h * 0.70f,
-            radius = w * 0.125f * lowerScale,
-            degrees = lowerRotation,
+        // 3. Bottom-Left star: breathes gently as weight shifts between Right and Top-Left
+        drawUprightGalaxyStar(
+            cx = w * lerpF(0.47f, 0.31f, wRight),
+            cy = h * lerpF(0.69f, 0.66f, wRight),
+            radius = w * lerpF(0.17f, 0.23f, wBottomLeft),
         )
+        // 4. Tiny alternating twinkle sparkles (bottom-right when Right dominates; upper-left when Top-Left dominates)
+        val brStrength = ((wRight - 0.52f) / 0.48f).coerceIn(0f, 1f)
+        if (brStrength > 0.02f) {
+            drawUprightGalaxyStar(
+                cx = w * 0.74f,
+                cy = h * 0.72f,
+                radius = w * 0.095f * brStrength,
+            )
+        }
+        val ulStrength = ((wTopLeft - 0.52f) / 0.48f).coerceIn(0f, 1f)
+        if (ulStrength > 0.02f) {
+            drawUprightGalaxyStar(
+                cx = w * 0.24f,
+                cy = h * 0.25f,
+                radius = w * 0.09f * ulStrength,
+            )
+        }
     }
 }
 

@@ -11,6 +11,7 @@ import com.nessuno6.mycollection.capture.CaptureHelper
 import com.nessuno6.mycollection.capture.OvernightAnalysisScheduler
 import com.nessuno6.mycollection.data.AiPrivacyMode
 import com.nessuno6.mycollection.data.AiStatus
+import com.nessuno6.mycollection.data.AnalysisPriorityStep
 import com.nessuno6.mycollection.data.AskAiMessage
 import com.nessuno6.mycollection.data.CaptureAnalysisMode
 import com.nessuno6.mycollection.data.CollectionDatabase
@@ -118,7 +119,8 @@ data class MyCollectionUiState(
     val lastBesSyncMs: Long = 0L,
     val isSyncingCollection: Boolean = false,
     // App Settings
-    val captureAnalysisMode: CaptureAnalysisMode = CaptureAnalysisMode.IMMEDIATE_ON_DEVICE,
+    val captureAnalysisMode: CaptureAnalysisMode = CaptureAnalysisMode.PRIORITY_LADDER,
+    val analysisPriorityLadder: List<AnalysisPriorityStep> = emptyList(),
     val autoAnalyzeOnCapture: Boolean = true,
     val includeSiInAskAi: Boolean = true,
     val screenPrivacyInPrivateVault: Boolean = true,
@@ -216,6 +218,7 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
             val priv = db.getPrivateItems()
             val trash = db.getTrashedItems()
             val cols = db.getAllCollections()
+            val ladder = prefs.reconcilePriorityLadder(_state.value.peerOffloadStatus?.peers.orEmpty())
             _state.update {
                 it.copy(
                     items = active,
@@ -223,6 +226,7 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                     trashedItems = trash,
                     collections = cols,
                     captureAnalysisMode = prefs.captureAnalysisMode,
+                    analysisPriorityLadder = ladder,
                     autoAnalyzeOnCapture = prefs.autoAnalyzeOnCapture,
                     includeSiInAskAi = prefs.includeSystemIntelligenceInAskAi,
                     screenPrivacyInPrivateVault = prefs.screenPrivacyInPrivateVault,
@@ -285,6 +289,12 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
         _state.update { it.copy(selectionMode = enabled, selectedIds = if (enabled) it.selectedIds else emptySet()) }
     }
 
+    fun enterSelectionModeWith(id: String) {
+        _state.update { s ->
+            s.copy(selectionMode = true, selectedIds = s.selectedIds + id)
+        }
+    }
+
     fun toggleSelectId(id: String) {
         _state.update { s ->
             val next = if (id in s.selectedIds) s.selectedIds - id else s.selectedIds + id
@@ -334,6 +344,7 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
             } else {
                 null
             }
+            val ladder = prefs.reconcilePriorityLadder(peerStatus?.peers.orEmpty())
             _state.update {
                 it.copy(
                     siStatus = status,
@@ -342,6 +353,7 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
                     siLocalLlmName = llmName,
                     siAiConfig = aiConfig,
                     peerOffloadStatus = peerStatus,
+                    analysisPriorityLadder = ladder,
                 )
             }
         }
@@ -351,7 +363,13 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch {
             if (_state.value.siStatus != SiConnectionStatus.CONNECTED) return@launch
             val peerStatus = siClient.probePeerOffloadStatus(allowInternet = true, waitMs = waitMs)
-            _state.update { it.copy(peerOffloadStatus = peerStatus) }
+            val ladder = prefs.reconcilePriorityLadder(peerStatus.peers)
+            _state.update {
+                it.copy(
+                    peerOffloadStatus = peerStatus,
+                    analysisPriorityLadder = ladder,
+                )
+            }
         }
     }
 
@@ -1190,6 +1208,16 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
+    fun setItemsFavorite(ids: Collection<String>, isFavorite: Boolean) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { db.setFavorite(ids, isFavorite) }
+            _state.update { it.copy(selectionMode = false, selectedIds = emptySet()) }
+            refreshAll()
+            showToast(if (isFavorite) "Added to favourites" else "Removed from favourites")
+        }
+    }
+
     fun moveItemsToTrash(ids: Collection<String>) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { db.moveToTrash(ids) }
@@ -1304,13 +1332,49 @@ class MyCollectionViewModel(application: Application) : AndroidViewModel(applica
         }
         if (mode == CaptureAnalysisMode.OVERNIGHT) {
             OvernightAnalysisScheduler.enqueuePendingOvernightBatch(ctx)
-        } else if (mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD) {
+        } else if (mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD || mode == CaptureAnalysisMode.PRIORITY_LADDER) {
             refreshPeerOffloadStatus(waitMs = 1_500L)
         }
     }
 
+    fun movePriorityStep(stepId: String, delta: Int) {
+        val current = _state.value.analysisPriorityLadder.ifEmpty { prefs.analysisPriorityLadder }.toMutableList()
+        val idx = current.indexOfFirst { it.id == stepId }
+        if (idx < 0) return
+        val target = (idx + delta).coerceIn(0, current.lastIndex)
+        if (target == idx) return
+        val moved = current.removeAt(idx)
+        current.add(target, moved)
+        prefs.analysisPriorityLadder = current
+        _state.update { it.copy(analysisPriorityLadder = current) }
+    }
+
+    fun togglePriorityStepEnabled(stepId: String, enabled: Boolean) {
+        val current = _state.value.analysisPriorityLadder.ifEmpty { prefs.analysisPriorityLadder }
+        val updated = current.map { if (it.id == stepId) it.copy(enabled = enabled) else it }
+        if (updated.none { it.enabled }) {
+            showToast("Keep at least one priority step enabled")
+            return
+        }
+        prefs.analysisPriorityLadder = updated
+        _state.update { it.copy(analysisPriorityLadder = updated) }
+    }
+
+    fun togglePriorityStepRequireCharging(stepId: String, requireCharging: Boolean) {
+        val current = _state.value.analysisPriorityLadder.ifEmpty { prefs.analysisPriorityLadder }
+        val updated = current.map { if (it.id == stepId) it.copy(requireCharging = requireCharging) else it }
+        prefs.analysisPriorityLadder = updated
+        _state.update { it.copy(analysisPriorityLadder = updated) }
+    }
+
+    fun resetPriorityLadderOrder() {
+        val fresh = prefs.resetPriorityLadder(_state.value.peerOffloadStatus?.peers.orEmpty())
+        _state.update { it.copy(analysisPriorityLadder = fresh) }
+        showToast("Reset priority order")
+    }
+
     fun setAutoAnalyzeOnCapture(enabled: Boolean) {
-        setCaptureAnalysisMode(if (enabled) CaptureAnalysisMode.IMMEDIATE_ON_DEVICE else CaptureAnalysisMode.OVERNIGHT)
+        setCaptureAnalysisMode(if (enabled) CaptureAnalysisMode.PRIORITY_LADDER else CaptureAnalysisMode.OVERNIGHT)
     }
 
     fun setIncludeSiInAskAi(enabled: Boolean) {

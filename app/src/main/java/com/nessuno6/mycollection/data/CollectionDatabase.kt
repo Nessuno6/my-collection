@@ -344,6 +344,27 @@ class CollectionDatabase private constructor(context: Context) :
     }
 
     @Synchronized
+    fun setFavorite(ids: Collection<String>, isFavorite: Boolean, fromSync: Boolean = false) {
+        if (ids.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            ids.forEach { id ->
+                val cv = ContentValues().apply {
+                    put("is_favorite", if (isFavorite) 1 else 0)
+                    put("updated_at_ms", now)
+                }
+                db.update("items", cv, "id = ?", arrayOf(id))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        notifyDataChanged(fromSync)
+    }
+
+    @Synchronized
     fun setPrivate(ids: Collection<String>, isPrivate: Boolean, fromSync: Boolean = false) {
         if (ids.isEmpty()) return
         val now = System.currentTimeMillis()

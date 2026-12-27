@@ -3,12 +3,21 @@ package com.nessuno6.mycollection.ui
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -72,16 +81,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.nessuno6.mycollection.R
@@ -103,6 +114,7 @@ import com.nessuno6.mycollection.oneui.OneUiListRow
 import com.nessuno6.mycollection.oneui.OneUiShapes
 import com.nessuno6.mycollection.oneui.OneUiTextButton
 import com.nessuno6.mycollection.oneui.RecoilKind
+import com.nessuno6.mycollection.oneui.oneUiGlass
 import com.nessuno6.mycollection.oneui.recoilClickable
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
@@ -131,8 +143,6 @@ fun MyCollectionRoot(
     var captureTargetPrivate by rememberSaveable { mutableStateOf(false) }
     var showCreateCollectionModal by rememberSaveable { mutableStateOf(false) }
     var assignCollectionTargetIds by remember { mutableStateOf<List<String>?>(null) }
-    var contextMenuItem by remember { mutableStateOf<CollectionItem?>(null) }
-    val androidContext = LocalContext.current
 
     if (externalCaptureRequest != null && captureModalMode == null) {
         captureModalMode = externalCaptureRequest
@@ -219,6 +229,11 @@ fun MyCollectionRoot(
                         onOpenSystemIntelligence = vm::openSystemIntelligenceApp,
                         onOpenSiAiSettings = vm::openSystemIntelligenceAiSettings,
                         onSetCaptureAnalysisMode = vm::setCaptureAnalysisMode,
+                        onMovePriorityStep = vm::movePriorityStep,
+                        onTogglePriorityStepEnabled = vm::togglePriorityStepEnabled,
+                        onTogglePriorityStepRequireCharging = vm::togglePriorityStepRequireCharging,
+                        onResetPriorityLadder = vm::resetPriorityLadderOrder,
+                        onRefreshPeers = { vm.refreshPeerOffloadStatus(waitMs = 1_500L) },
                         onSetAppLanguage = vm::setAppLanguage,
                         onSetIncludeSiInAskAi = vm::setIncludeSiInAskAi,
                         onSetScreenPrivacyInPrivateVault = vm::setScreenPrivacyInPrivateVault,
@@ -343,7 +358,6 @@ fun MyCollectionRoot(
                                 onOpenRecycleBin = { vm.openSubPage(SubPage.RECYCLE_BIN) },
                                 onOpenSettings = { vm.openSubPage(SubPage.SETTINGS) },
                                 onAssignSelectedToCollection = { ids -> assignCollectionTargetIds = ids },
-                                onLongPressItem = { item -> contextMenuItem = item },
                             )
                         }
 
@@ -427,71 +441,6 @@ fun MyCollectionRoot(
         )
     }
 
-    contextMenuItem?.let { item ->
-        OneUiModalPanel(
-            onDismiss = { contextMenuItem = null },
-            title = item.title,
-        ) {
-            OneUiCardGroup {
-                OneUiListRow(
-                    title = "Analyze now",
-                    leadingIcon = painterResource(R.drawable.oui_tw_ic_ai_assistant),
-                    showDivider = true,
-                    onClick = {
-                        contextMenuItem = null
-                        vm.analyzeItemWithGemini(item.id)
-                    },
-                )
-                OneUiListRow(
-                    title = "Share",
-                    leadingIcon = painterResource(R.drawable.mc_ic_share),
-                    showDivider = true,
-                    onClick = {
-                        contextMenuItem = null
-                        shareItem(androidContext, item)
-                    },
-                )
-                OneUiListRow(
-                    title = "Move to collection",
-                    leadingIcon = painterResource(R.drawable.mc_ic_collections),
-                    showDivider = true,
-                    onClick = {
-                        contextMenuItem = null
-                        assignCollectionTargetIds = listOf(item.id)
-                    },
-                )
-                OneUiListRow(
-                    title = if (item.isPrivate) "Move out of Private" else "Move to Private",
-                    leadingIcon = painterResource(R.drawable.mc_ic_lock),
-                    showDivider = true,
-                    onClick = {
-                        contextMenuItem = null
-                        vm.setItemsPrivate(listOf(item.id), !item.isPrivate)
-                    },
-                )
-                OneUiListRow(
-                    title = "Select",
-                    leadingIcon = painterResource(R.drawable.mc_ic_check),
-                    showDivider = true,
-                    onClick = {
-                        contextMenuItem = null
-                        vm.toggleSelectionMode(true)
-                        vm.toggleSelectId(item.id)
-                    },
-                )
-                OneUiListRow(
-                    title = "Delete",
-                    leadingIcon = painterResource(R.drawable.mc_ic_trash),
-                    showDivider = false,
-                    onClick = {
-                        contextMenuItem = null
-                        vm.moveItemsToTrash(listOf(item.id))
-                    },
-                )
-            }
-        }
-    }
-
     if (state.offloadChoiceItemIds.isNotEmpty()) {
         val ids = state.offloadChoiceItemIds
         val firstItem = ids.firstOrNull()?.let { allKnownItems[it] }
@@ -572,7 +521,6 @@ private fun MyCollectionHomeScreen(
     onOpenRecycleBin: () -> Unit,
     onOpenSettings: () -> Unit,
     onAssignSelectedToCollection: (List<String>) -> Unit,
-    onLongPressItem: (CollectionItem) -> Unit,
 ) {
     val c = OneUi.colors
     val s = LocalMcStrings.current
@@ -651,6 +599,15 @@ private fun MyCollectionHomeScreen(
     }
 
     val isTotallyEmpty = state.items.isEmpty() && nonEmptyCollections.isEmpty()
+    val visibleIds = remember(filteredItems) { filteredItems.map { it.id } }
+    val allVisibleSelected = remember(visibleIds, state.selectedIds) {
+        visibleIds.isNotEmpty() && visibleIds.all { it in state.selectedIds }
+    }
+    val nonSelectableAlpha by animateFloatAsState(
+        targetValue = if (state.selectionMode) 0.35f else 1f,
+        animationSpec = tween(OneUiDuration.Default, easing = OneUiEasing.Default),
+        label = "selection_dim_alpha",
+    )
 
     Box(
         modifier = Modifier
@@ -686,25 +643,68 @@ private fun MyCollectionHomeScreen(
         }
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // Compact 64dp Top Header: "My Collection" on left, "+" and "⋮" on right
+            // Compact 64dp Top Header: Selection bar ("All" + "N selected" + "Cancel") OR "My Collection" + "+" + "⋮"
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
                     .height(64.dp)
-                    .padding(start = 20.dp, end = 8.dp),
+                    .padding(start = if (state.selectionMode) 14.dp else 20.dp, end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = if (state.selectionMode) "${state.selectedIds.size} ${s.selectedSuffix}" else s.appName,
-                    style = OneUi.type.toolbarTitle.copy(fontWeight = FontWeight.Bold),
-                    color = c.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
-
                 if (state.selectionMode) {
-                    OneUiTextButton(s.done) { vm.toggleSelectionMode(false) }
+                    Column(
+                        modifier = Modifier
+                            .clip(OneUiShapes.TileSmall)
+                            .recoilClickable(RecoilKind.Button, OneUiShapes.TileSmall) {
+                                vm.selectAllVisible(visibleIds)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        OneUiSelectionCheckCircle(checked = allVisibleSelected, size = 22.dp)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = s.all,
+                            style = OneUi.type.caption.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                            color = c.onSurface,
+                            maxLines = 1,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = if (state.selectedIds.isNotEmpty()) {
+                            "${state.selectedIds.size} ${s.selectedSuffix}"
+                        } else {
+                            s.selectItems
+                        },
+                        style = OneUi.type.toolbarTitle.copy(fontWeight = FontWeight.Bold),
+                        color = c.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .recoilClickable(RecoilKind.Button, CircleShape) { vm.toggleSelectionMode(false) }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = s.cancel,
+                            style = OneUi.type.sectionHeader.copy(fontWeight = FontWeight.Bold),
+                            color = c.onSurface,
+                        )
+                    }
                 } else {
+                    Text(
+                        text = s.appName,
+                        style = OneUi.type.toolbarTitle.copy(fontWeight = FontWeight.Bold),
+                        color = c.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
                     // "+" Add Dropdown Menu (Voice note / Text / Image / File)
                     Box {
                         Box(
@@ -878,6 +878,7 @@ private fun MyCollectionHomeScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .graphicsLayer { alpha = nonSelectableAlpha }
                                     .clip(OneUiShapes.Card)
                                     .background(c.surface)
                                     .padding(16.dp),
@@ -897,7 +898,9 @@ private fun MyCollectionHomeScreen(
                                     )
                                 }
                                 OneUiTextButton("Choose") {
-                                    vm.openOffloadChoiceFor(waitingOffloadChoice.map { it.id })
+                                    if (!state.selectionMode) {
+                                        vm.openOffloadChoiceFor(waitingOffloadChoice.map { it.id })
+                                    }
                                 }
                             }
                         }
@@ -908,8 +911,14 @@ private fun MyCollectionHomeScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .graphicsLayer { alpha = nonSelectableAlpha }
                                 .clip(OneUiShapes.TileSmall)
-                                .recoilClickable(RecoilKind.List, OneUiShapes.TileSmall, onClick = onOpenCollections)
+                                .recoilClickable(
+                                    RecoilKind.List,
+                                    OneUiShapes.TileSmall,
+                                    enabled = !state.selectionMode,
+                                    onClick = onOpenCollections,
+                                )
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -934,6 +943,7 @@ private fun MyCollectionHomeScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(148.dp)
+                                    .graphicsLayer { alpha = nonSelectableAlpha }
                                     .clip(OneUiShapes.Card)
                                     .background(c.surface)
                                     .background(
@@ -945,7 +955,12 @@ private fun MyCollectionHomeScreen(
                                             },
                                         ),
                                     )
-                                    .recoilClickable(RecoilKind.Card, OneUiShapes.Card, onClick = onOpenCreateCollection)
+                                    .recoilClickable(
+                                        RecoilKind.Card,
+                                        OneUiShapes.Card,
+                                        enabled = !state.selectionMode,
+                                        onClick = onOpenCreateCollection,
+                                    )
                                     .padding(20.dp),
                             ) {
                                 Column(Modifier.align(Alignment.TopStart)) {
@@ -972,7 +987,9 @@ private fun MyCollectionHomeScreen(
                     } else {
                         item(key = "collections-row") {
                             LazyRow(
+                                modifier = Modifier.graphicsLayer { alpha = nonSelectableAlpha },
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                userScrollEnabled = !state.selectionMode,
                             ) {
                                 items(nonEmptyCollections, key = { it.id }) { col ->
                                     val colItems = state.items.filter { it.collectionId == col.id }
@@ -980,6 +997,7 @@ private fun MyCollectionHomeScreen(
                                         collection = col,
                                         items = colItems,
                                         modifier = Modifier.width(164.dp),
+                                        enabled = !state.selectionMode,
                                         onClick = { onOpenCollectionDetail(col.id) },
                                     )
                                 }
@@ -992,24 +1010,27 @@ private fun MyCollectionHomeScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .graphicsLayer { alpha = nonSelectableAlpha }
                                 .padding(top = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .horizontalScroll(rememberScrollState()),
+                                    .horizontalScroll(rememberScrollState(), enabled = !state.selectionMode),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 HomeFilterChip(
                                     label = s.all,
                                     selected = state.selectedSourceAppFilter == null,
+                                    enabled = !state.selectionMode,
                                     onClick = { vm.setSourceAppFilter(null) },
                                 )
                                 sourceApps.forEach { app ->
                                     HomeFilterChip(
                                         label = app,
                                         selected = state.selectedSourceAppFilter.equals(app, ignoreCase = true),
+                                        enabled = !state.selectionMode,
                                         onClick = { vm.setSourceAppFilter(app) },
                                     )
                                 }
@@ -1020,7 +1041,11 @@ private fun MyCollectionHomeScreen(
                                     modifier = Modifier
                                         .size(38.dp)
                                         .clip(CircleShape)
-                                        .recoilClickable(RecoilKind.Button, CircleShape) { sortMenuExpanded = true },
+                                        .recoilClickable(
+                                            RecoilKind.Button,
+                                            CircleShape,
+                                            enabled = !state.selectionMode,
+                                        ) { sortMenuExpanded = true },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
@@ -1170,7 +1195,9 @@ private fun MyCollectionHomeScreen(
                                     onClick = {
                                         if (state.selectionMode) vm.toggleSelectId(item.id) else vm.selectItem(item.id)
                                     },
-                                    onLongClick = { onLongPressItem(item) },
+                                    onLongClick = {
+                                        if (state.selectionMode) vm.toggleSelectId(item.id) else vm.enterSelectionModeWith(item.id)
+                                    },
                                 )
                             }
                         }
@@ -1185,7 +1212,9 @@ private fun MyCollectionHomeScreen(
                                 onClick = {
                                     if (state.selectionMode) vm.toggleSelectId(item.id) else vm.selectItem(item.id)
                                 },
-                                onLongClick = { onLongPressItem(item) },
+                                onLongClick = {
+                                    if (state.selectionMode) vm.toggleSelectId(item.id) else vm.enterSelectionModeWith(item.id)
+                                },
                             )
                         }
                     }
@@ -1198,31 +1227,66 @@ private fun MyCollectionHomeScreen(
             OneUiBottomEdgeVeil(hazeState, Modifier.align(Alignment.BottomCenter))
         }
 
-        // Bottom Chrome: Multi-select action pill OR Floating "Search" pill (reference 005646)
+        // Bottom Chrome: Floating Glass Multi-select Action Pill OR Floating "Search" Pill
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 14.dp, start = 24.dp, end = 24.dp),
+                .padding(bottom = 12.dp, start = 20.dp, end = 20.dp),
+            contentAlignment = Alignment.Center,
         ) {
             if (state.selectionMode) {
-                Row(
-                    modifier = Modifier
-                        .shadow(6.dp, CircleShape)
-                        .clip(CircleShape)
-                        .background(c.surface)
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                val selectedItems = remember(state.items, state.selectedIds) {
+                    state.items.filter { it.id in state.selectedIds }
+                }
+                val allFavorited = selectedItems.isNotEmpty() && selectedItems.all { it.isFavorite }
+
+                AnimatedVisibility(
+                    visible = state.selectedIds.isNotEmpty(),
+                    enter = fadeIn(tween(200, easing = OneUiEasing.Default)) +
+                        slideInVertically(tween(300, easing = OneUiEasing.Default)) { it / 2 } +
+                        scaleIn(tween(300, easing = OneUiEasing.Default), initialScale = 0.94f),
+                    exit = fadeOut(tween(150)) +
+                        slideOutVertically(tween(200, easing = OneUiEasing.Default)) { it / 2 } +
+                        scaleOut(tween(200), targetScale = 0.94f),
                 ) {
-                    OneUiTextButton(s.move) {
-                        if (state.selectedIds.isNotEmpty()) onAssignSelectedToCollection(state.selectedIds.toList())
-                    }
-                    OneUiTextButton(s.privateShort) {
-                        if (state.selectedIds.isNotEmpty()) vm.setItemsPrivate(state.selectedIds, true)
-                    }
-                    OneUiTextButton(s.delete) {
-                        if (state.selectedIds.isNotEmpty()) vm.moveItemsToTrash(state.selectedIds)
+                    Row(
+                        modifier = Modifier
+                            .widthIn(max = 384.dp)
+                            .fillMaxWidth()
+                            .height(64.dp)
+                            .oneUiGlass(hazeState, CircleShape, elevation = OneUiDimens.ElevationLg)
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SelectionBottomAction(
+                            iconRes = if (allFavorited) R.drawable.mc_ic_star_filled else R.drawable.mc_ic_star_add,
+                            label = if (allFavorited) s.unfavourite else s.favourite,
+                            iconTint = if (allFavorited) c.accent else c.onSurface,
+                            modifier = Modifier.weight(1f),
+                            onClick = { vm.setItemsFavorite(state.selectedIds, !allFavorited) },
+                        )
+                        SelectionBottomAction(
+                            iconRes = R.drawable.mc_ic_folder_add,
+                            label = s.collectionAction,
+                            iconTint = c.onSurface,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onAssignSelectedToCollection(state.selectedIds.toList()) },
+                        )
+                        SelectionBottomAction(
+                            iconRes = R.drawable.mc_ic_lock,
+                            label = s.lockAction,
+                            iconTint = c.onSurface,
+                            modifier = Modifier.weight(1f),
+                            onClick = { vm.setItemsPrivate(state.selectedIds, true) },
+                        )
+                        SelectionBottomAction(
+                            iconRes = R.drawable.mc_ic_trash,
+                            label = s.delete,
+                            iconTint = c.onSurface,
+                            modifier = Modifier.weight(1f),
+                            onClick = { vm.moveItemsToTrash(state.selectedIds) },
+                        )
                     }
                 }
             } else if (!isTotallyEmpty) {
@@ -1267,6 +1331,7 @@ private fun MyCollectionHomeScreen(
 private fun HomeFilterChip(
     label: String,
     selected: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val c = OneUi.colors
@@ -1277,7 +1342,7 @@ private fun HomeFilterChip(
         modifier = Modifier
             .clip(shape)
             .background(bg)
-            .recoilClickable(RecoilKind.Button, shape, onClick = onClick)
+            .recoilClickable(RecoilKind.Button, shape, enabled = enabled, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -1286,6 +1351,87 @@ private fun HomeFilterChip(
             style = OneUi.type.body.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
             color = fg,
             maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun OneUiSelectionCheckCircle(
+    checked: Boolean,
+    size: Dp = 22.dp,
+    modifier: Modifier = Modifier,
+) {
+    val c = OneUi.colors
+    val fillColor by animateColorAsState(
+        targetValue = if (checked) c.accent else Color.Transparent,
+        animationSpec = tween(OneUiDuration.Short, easing = OneUiEasing.Default),
+        label = "selection_circle_fill",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (checked) c.accent else c.onSurfaceTertiary,
+        animationSpec = tween(OneUiDuration.Short, easing = OneUiEasing.Default),
+        label = "selection_circle_border",
+    )
+    val checkScale by animateFloatAsState(
+        targetValue = if (checked) 1f else 0.5f,
+        animationSpec = tween(200, easing = OneUiEasing.Default),
+        label = "selection_check_scale",
+    )
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(fillColor)
+            .border(1.6.dp, borderColor, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (checked) {
+            Icon(
+                painter = painterResource(R.drawable.mc_ic_check),
+                contentDescription = null,
+                tint = Color(0xFFFCFCFF),
+                modifier = Modifier
+                    .size(size * 0.6f)
+                    .graphicsLayer {
+                        scaleX = checkScale
+                        scaleY = checkScale
+                    },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SelectionBottomAction(
+    iconRes: Int,
+    label: String,
+    iconTint: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val c = OneUi.colors
+    Column(
+        modifier = modifier
+            .fillMaxHeight()
+            .padding(vertical = 4.dp)
+            .recoilClickable(RecoilKind.Button, CircleShape, onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = label,
+            tint = iconTint,
+            modifier = Modifier.size(22.dp),
+        )
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = label,
+            style = OneUi.type.caption.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+            color = c.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -1319,7 +1465,6 @@ private fun MemoryListCard(
             .fillMaxWidth()
             .clip(OneUiShapes.Card)
             .background(c.surface)
-            .then(if (selected) Modifier.border(2.dp, c.accent, OneUiShapes.Card) else Modifier)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = {
@@ -1328,8 +1473,21 @@ private fun MemoryListCard(
                 },
             )
             .padding(14.dp),
-        verticalAlignment = Alignment.Top,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
+        AnimatedVisibility(
+            visible = selectionMode,
+            enter = expandHorizontally(tween(250, easing = OneUiEasing.Default), expandFrom = Alignment.Start) +
+                fadeIn(tween(200, easing = OneUiEasing.Default)),
+            exit = shrinkHorizontally(tween(200, easing = OneUiEasing.Default), shrinkTowards = Alignment.Start) +
+                fadeOut(tween(150)),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OneUiSelectionCheckCircle(checked = selected, size = 22.dp)
+                Spacer(Modifier.width(14.dp))
+            }
+        }
+
         // Left portrait thumbnail + Galaxy AI shimmer overlay while analysing (reference 00:06.500)
         Box(
             modifier = Modifier
@@ -1361,7 +1519,12 @@ private fun MemoryListCard(
                     modifier = Modifier.size(28.dp),
                 )
             }
-            if (isAnalyzing) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isAnalyzing,
+                enter = fadeIn(tween(350, easing = OneUiEasing.Default)),
+                exit = fadeOut(tween(200, easing = OneUiEasing.Default)),
+                modifier = Modifier.fillMaxSize(),
+            ) {
                 GalaxyAiAuroraWash(Modifier.fillMaxSize())
             }
         }
@@ -1426,25 +1589,6 @@ private fun MemoryListCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (selectionMode) {
-                    Box(
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clip(CircleShape)
-                            .background(if (selected) c.accent else Color.Transparent)
-                            .border(1.5.dp, if (selected) c.accent else c.onSurfaceTertiary, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (selected) {
-                            Icon(
-                                painter = painterResource(R.drawable.mc_ic_check),
-                                contentDescription = null,
-                                tint = Color(0xFFFCFCFF),
-                                modifier = Modifier.size(12.dp),
-                            )
-                        }
-                    }
-                }
             }
         }
     }
@@ -1977,6 +2121,7 @@ private fun CollectionFolderCard(
     collection: SmartCollection,
     items: List<CollectionItem>,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val c = OneUi.colors
@@ -1998,7 +2143,7 @@ private fun CollectionFolderCard(
             .height(176.dp)
             .clip(OneUiShapes.Card)
             .background(c.surface)
-            .recoilClickable(RecoilKind.Card, OneUiShapes.Card, onClick = onClick)
+            .recoilClickable(RecoilKind.Card, OneUiShapes.Card, enabled = enabled, onClick = onClick)
             .padding(14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

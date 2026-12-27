@@ -13,6 +13,8 @@ import com.nessuno6.mycollection.data.SiIndexedItem
 import com.nessuno6.mycollection.data.SiStats
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 data class LocalLlmResult(
     val reply: String,
@@ -22,6 +24,30 @@ data class LocalLlmResult(
     val peerName: String = "",
     val peerVia: String = "",
 )
+
+data class PeerDeviceSnapshot(
+    val peerId: String,
+    val peerName: String,
+    val isPc: Boolean = false,
+    val charging: Boolean = false,
+    val batteryPct: Int = -1,
+    val via: String = "offline",
+    val siReady: Boolean = false,
+    val llmReady: Boolean = false,
+    val computeEnabled: Boolean = true,
+) {
+    val isOnline: Boolean
+        get() = via.equals("lan", ignoreCase = true) ||
+            via.equals("direct", ignoreCase = true) ||
+            via.equals("internet", ignoreCase = true)
+
+    fun viaDisplay(): String = when (via.lowercase()) {
+        "lan" -> "Wi-Fi"
+        "direct" -> "Wi-Fi Direct"
+        "internet" -> "5G / Internet"
+        else -> "Offline"
+    }
+}
 
 data class PeerOffloadStatus(
     val besInstalled: Boolean = false,
@@ -33,6 +59,7 @@ data class PeerOffloadStatus(
     val peerBattery: Int = 0,
     val peerLlmReady: Boolean = false,
     val localCharging: Boolean = false,
+    val peers: List<PeerDeviceSnapshot> = emptyList(),
 ) {
     fun summaryLabel(): String = when {
         !besInstalled -> "Install Better Ecosystem Services to offload to another device"
@@ -125,30 +152,42 @@ class SystemIntelligenceClient(private val context: Context) {
         return targeted || openSystemIntelligenceApp()
     }
 
+    private fun <T> runBoundedIpc(timeoutMs: Long, block: () -> T): T? {
+        val future = ipcProbeExecutor.submit<T>(block)
+        return try {
+            future.get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: Throwable) {
+            future.cancel(true)
+            null
+        }
+    }
+
     suspend fun probeStatusAndStats(): Pair<SiConnectionStatus, SiStats?> = withContext(Dispatchers.IO) {
         if (!isInstalled()) return@withContext SiConnectionStatus.NOT_INSTALLED to null
         if (!hasRuntimePermission()) return@withContext SiConnectionStatus.PERMISSION_REQUIRED to null
 
-        try {
-            val uri = Uri.parse("content://$AUTHORITY/stats")
-            context.contentResolver.query(uri, null, null, null, null)?.use { c ->
-                if (c.moveToFirst()) {
-                    val stats = SiStats(
-                        totalItems = c.getIntOrDefault("total_items", 0),
-                        embeddedItems = c.getIntOrDefault("embedded_items", 0),
-                        lastRunMs = c.getLongOrDefault("last_run_ms", 0L),
-                        lastRunSummary = c.getStringOrEmpty("last_run_summary"),
-                        modelSignature = c.getStringOrEmpty("model_signature"),
-                    )
-                    return@withContext SiConnectionStatus.CONNECTED to stats
+        runBoundedIpc(4_000L) {
+            try {
+                val uri = Uri.parse("content://$AUTHORITY/stats")
+                context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        val stats = SiStats(
+                            totalItems = c.getIntOrDefault("total_items", 0),
+                            embeddedItems = c.getIntOrDefault("embedded_items", 0),
+                            lastRunMs = c.getLongOrDefault("last_run_ms", 0L),
+                            lastRunSummary = c.getStringOrEmpty("last_run_summary"),
+                            modelSignature = c.getStringOrEmpty("model_signature"),
+                        )
+                        return@runBoundedIpc SiConnectionStatus.CONNECTED to stats
+                    }
                 }
+                SiConnectionStatus.CONNECTED to SiStats()
+            } catch (_: SecurityException) {
+                SiConnectionStatus.LOCKED_IN_SI to null
+            } catch (_: Exception) {
+                SiConnectionStatus.LOCKED_IN_SI to null
             }
-            SiConnectionStatus.CONNECTED to SiStats()
-        } catch (_: SecurityException) {
-            SiConnectionStatus.LOCKED_IN_SI to null
-        } catch (_: Exception) {
-            SiConnectionStatus.LOCKED_IN_SI to null
-        }
+        } ?: (SiConnectionStatus.CONNECTED to null)
     }
 
     suspend fun fetchRecentItems(type: String? = null, limit: Int = 80): Result<List<SiIndexedItem>> =
@@ -264,17 +303,19 @@ class SystemIntelligenceClient(private val context: Context) {
 
     suspend fun probeLocalLlmStatus(): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         if (!isInstalled() || !hasRuntimePermission()) return@withContext false to ""
-        runCatching {
-            val bundle = context.contentResolver.call(
-                Uri.parse("content://$AUTHORITY"),
-                METHOD_LOCAL_LLM_STATUS,
-                null,
-                null,
-            )
-            val ready = bundle?.getBoolean("ready", false) == true
-            val modelName = bundle?.getString("model_name").orEmpty()
-            ready to modelName
-        }.getOrDefault(false to "")
+        runBoundedIpc(4_000L) {
+            runCatching {
+                val bundle = context.contentResolver.call(
+                    Uri.parse("content://$AUTHORITY"),
+                    METHOD_LOCAL_LLM_STATUS,
+                    null,
+                    null,
+                )
+                val ready = bundle?.getBoolean("ready", false) == true
+                val modelName = bundle?.getString("model_name").orEmpty()
+                ready to modelName
+            }.getOrDefault(false to "")
+        } ?: (false to "")
     }
 
     /**
@@ -289,29 +330,60 @@ class SystemIntelligenceClient(private val context: Context) {
         waitMs: Long = 0L,
     ): PeerOffloadStatus = withContext(Dispatchers.IO) {
         if (!isInstalled() || !hasRuntimePermission()) return@withContext PeerOffloadStatus()
-        runCatching {
-            val extras = Bundle().apply {
-                putBoolean("allow_internet", allowInternet)
-                putLong("wait_ms", waitMs)
+        runBoundedIpc((waitMs + 4_500L).coerceAtLeast(4_500L)) {
+            runCatching {
+                val extras = Bundle().apply {
+                    putBoolean("allow_internet", allowInternet)
+                    putLong("wait_ms", waitMs)
+                }
+                val b = context.contentResolver.call(
+                    Uri.parse("content://$AUTHORITY"),
+                    METHOD_PEER_OFFLOAD_STATUS,
+                    null,
+                    extras,
+                ) ?: return@runCatching PeerOffloadStatus()
+                val peersList = parsePeersJson(b.getString("peers_json"))
+                PeerOffloadStatus(
+                    besInstalled = b.getBoolean("bes_installed", false),
+                    pluginInstalled = b.getBoolean("plugin_installed", false),
+                    paired = b.getBoolean("paired", false),
+                    hasChargingPeer = b.getBoolean("has_charging_peer", false),
+                    peerName = b.getString("peer_name").orEmpty(),
+                    peerVia = b.getString("peer_via").orEmpty().ifBlank { "offline" },
+                    peerBattery = b.getInt("peer_battery", 0),
+                    peerLlmReady = b.getBoolean("peer_llm_ready", false),
+                    localCharging = b.getBoolean("local_charging", false),
+                    peers = peersList,
+                )
+            }.getOrDefault(PeerOffloadStatus())
+        } ?: PeerOffloadStatus()
+    }
+
+    private fun parsePeersJson(raw: String?): List<PeerDeviceSnapshot> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("peer_id").trim()
+                    if (id.isBlank()) continue
+                    add(
+                        PeerDeviceSnapshot(
+                            peerId = id,
+                            peerName = o.optString("peer_name").ifBlank { "Paired device" },
+                            isPc = o.optBoolean("is_pc", false),
+                            charging = o.optBoolean("charging", false),
+                            batteryPct = o.optInt("battery", -1),
+                            via = o.optString("via").ifBlank { "offline" },
+                            siReady = o.optBoolean("si_ready", false),
+                            llmReady = o.optBoolean("llm_ready", false),
+                            computeEnabled = o.optBoolean("compute_enabled", true),
+                        ),
+                    )
+                }
             }
-            val b = context.contentResolver.call(
-                Uri.parse("content://$AUTHORITY"),
-                METHOD_PEER_OFFLOAD_STATUS,
-                null,
-                extras,
-            ) ?: return@withContext PeerOffloadStatus()
-            PeerOffloadStatus(
-                besInstalled = b.getBoolean("bes_installed", false),
-                pluginInstalled = b.getBoolean("plugin_installed", false),
-                paired = b.getBoolean("paired", false),
-                hasChargingPeer = b.getBoolean("has_charging_peer", false),
-                peerName = b.getString("peer_name").orEmpty(),
-                peerVia = b.getString("peer_via").orEmpty().ifBlank { "offline" },
-                peerBattery = b.getInt("peer_battery", 0),
-                peerLlmReady = b.getBoolean("peer_llm_ready", false),
-                localCharging = b.getBoolean("local_charging", false),
-            )
-        }.getOrDefault(PeerOffloadStatus())
+        }.getOrDefault(emptyList())
     }
 
     /**
@@ -362,6 +434,8 @@ class SystemIntelligenceClient(private val context: Context) {
         preferPeerOffload: Boolean = false,
         allowLocalFallback: Boolean = true,
         allowInternetOffload: Boolean = true,
+        targetPeerId: String = "",
+        peerRequireCharging: Boolean = true,
     ): Result<LocalLlmResult> = withContext(Dispatchers.IO) {
         if (!isInstalled()) return@withContext Result.failure(IllegalStateException("System Intelligence is not installed"))
         if (!hasRuntimePermission()) return@withContext Result.failure(SecurityException("Permission required"))
@@ -378,6 +452,8 @@ class SystemIntelligenceClient(private val context: Context) {
                 putBoolean("prefer_peer_offload", preferPeerOffload)
                 putBoolean("allow_local_fallback", allowLocalFallback)
                 putBoolean("allow_internet_offload", allowInternetOffload)
+                putBoolean("peer_require_charging", peerRequireCharging)
+                if (targetPeerId.isNotBlank()) putString("target_peer_id", targetPeerId)
                 if (mediaUri != null) putString("media_uri", mediaUri.toString())
                 if (!mediaKind.isNullOrBlank()) putString("media_kind", mediaKind)
             }
@@ -467,35 +543,37 @@ class SystemIntelligenceClient(private val context: Context) {
 
     suspend fun fetchAiConfig(): SiAiConfig? = withContext(Dispatchers.IO) {
         if (!isInstalled() || !hasRuntimePermission()) return@withContext null
-        runCatching {
-            val b = context.contentResolver.call(
-                Uri.parse("content://$AUTHORITY"),
-                METHOD_AI_CONFIG_STATUS,
-                null,
-                null,
-            ) ?: return@runCatching null
-            SiAiConfig(
-                hasApiKeys = b.getBoolean("has_api_keys", false),
-                activeKeyCount = b.getInt("active_key_count", 0),
-                geminiModel = b.getString("gemini_model").orEmpty().ifBlank { "gemini-helium" },
-                geminiModelDisplay = b.getString("gemini_model_display").orEmpty().ifBlank { "Gemini Helium" },
-                thinkingLevel = b.getString("thinking_level").orEmpty().ifBlank { "AUTO" },
-                thinkingLabel = b.getString("thinking_label").orEmpty().ifBlank { "Auto" },
-                privacyMode = AiPrivacyMode.fromKey(b.getString("privacy_mode")),
-                allowCollectionInCloud = b.getBoolean("allow_collection_cloud", true),
-                allowCalendarInCloud = b.getBoolean("allow_calendar_cloud", false),
-                allowNotifContactsInCloud = b.getBoolean("allow_notif_contacts_cloud", false),
-                allowPhotosFilesInCloud = b.getBoolean("allow_photos_files_cloud", false),
-                redactPii = b.getBoolean("redact_pii", true),
-                confirmBeforeSend = b.getBoolean("confirm_before_send", false),
-                localLlmReady = b.getBoolean("local_llm_ready", false),
-                localLlmName = b.getString("local_llm_name").orEmpty(),
-                cloudBackupEnabled = b.getBoolean("cloud_backup_enabled", false),
-                cloudBackupSignedIn = b.getBoolean("cloud_backup_signed_in", false),
-                cloudBackupLastMs = b.getLong("cloud_backup_last_ms", 0L),
-                cloudBackupSummary = b.getString("cloud_backup_summary").orEmpty(),
-            )
-        }.getOrNull()
+        runBoundedIpc(4_000L) {
+            runCatching {
+                val b = context.contentResolver.call(
+                    Uri.parse("content://$AUTHORITY"),
+                    METHOD_AI_CONFIG_STATUS,
+                    null,
+                    null,
+                ) ?: return@runCatching null
+                SiAiConfig(
+                    hasApiKeys = b.getBoolean("has_api_keys", false),
+                    activeKeyCount = b.getInt("active_key_count", 0),
+                    geminiModel = b.getString("gemini_model").orEmpty().ifBlank { "gemini-helium" },
+                    geminiModelDisplay = b.getString("gemini_model_display").orEmpty().ifBlank { "Gemini Helium" },
+                    thinkingLevel = b.getString("thinking_level").orEmpty().ifBlank { "AUTO" },
+                    thinkingLabel = b.getString("thinking_label").orEmpty().ifBlank { "Auto" },
+                    privacyMode = AiPrivacyMode.fromKey(b.getString("privacy_mode")),
+                    allowCollectionInCloud = b.getBoolean("allow_collection_cloud", true),
+                    allowCalendarInCloud = b.getBoolean("allow_calendar_cloud", false),
+                    allowNotifContactsInCloud = b.getBoolean("allow_notif_contacts_cloud", false),
+                    allowPhotosFilesInCloud = b.getBoolean("allow_photos_files_cloud", false),
+                    redactPii = b.getBoolean("redact_pii", true),
+                    confirmBeforeSend = b.getBoolean("confirm_before_send", false),
+                    localLlmReady = b.getBoolean("local_llm_ready", false),
+                    localLlmName = b.getString("local_llm_name").orEmpty(),
+                    cloudBackupEnabled = b.getBoolean("cloud_backup_enabled", false),
+                    cloudBackupSignedIn = b.getBoolean("cloud_backup_signed_in", false),
+                    cloudBackupLastMs = b.getLong("cloud_backup_last_ms", 0L),
+                    cloudBackupSummary = b.getString("cloud_backup_summary").orEmpty(),
+                )
+            }.getOrNull()
+        }
     }
 
     /**
@@ -545,6 +623,7 @@ class SystemIntelligenceClient(private val context: Context) {
     }
 
     companion object {
+        private val ipcProbeExecutor = Executors.newCachedThreadPool()
         const val PACKAGE_NAME = "com.nessuno6.systemintelligence"
         const val AUTHORITY = "com.nessuno6.systemintelligence.provider"
         const val PERMISSION_ACCESS_INDEXED_FILES =

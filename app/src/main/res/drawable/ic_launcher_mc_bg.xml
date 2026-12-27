@@ -5,18 +5,31 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Clean One UI 9.5 luminous pearl-to-ice-blue squircle backdrop -->
+    <!-- Samsung Memory aurora backdrop: sky-cyan lower-left -> cobalt center -> electric violet right -->
     <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:startX="18"
-                android:startY="10"
-                android:endX="94"
-                android:endY="98"
+                android:startX="14"
+                android:startY="96"
+                android:endX="96"
+                android:endY="14"
                 android:type="linear">
-                <item android:color="#FFFFFF" android:offset="0.0" /> <!-- ONEUI-OK: icon backdrop -->
-                <item android:color="#F1F6FF" android:offset="0.55" /> <!-- ONEUI-OK: icon backdrop -->
-                <item android:color="#DCEAFF" android:offset="1.0" /> <!-- ONEUI-OK: icon backdrop -->
+                <item android:color="#23B2FF" android:offset="0.0" /> <!-- ONEUI-OK: Memory aurora icon backdrop -->
+                <item android:color="#3168FF" android:offset="0.48" /> <!-- ONEUI-OK: Memory aurora icon backdrop -->
+                <item android:color="#7B46FF" android:offset="1.0" /> <!-- ONEUI-OK: Memory aurora icon backdrop -->
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Soft icy-cyan central backlight behind the frosted card stack -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="48"
+                android:centerY="60"
+                android:gradientRadius="46"
+                android:type="radial">
+                <item android:color="#6676D8FF" android:offset="0.0" /> <!-- ONEUI-OK: Memory icon backlight -->
+                <item android:color="#0076D8FF" android:offset="1.0" /> <!-- ONEUI-OK: Memory icon backlight -->
             </gradient>
         </aapt:attr>
     </path>

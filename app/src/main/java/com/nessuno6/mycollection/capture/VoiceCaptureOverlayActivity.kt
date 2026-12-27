@@ -267,12 +267,9 @@ class VoiceCaptureOverlayActivity : ComponentActivity() {
             val prefs = CollectionPreferences(appCtx)
             val mode = prefs.captureAnalysisMode
             val itemId = "item_${UUID.randomUUID().toString().take(12)}"
-            val gemini = GeminiClient(appCtx)
-            val canRunAi = gemini.canAnalyzeForMode(mode)
-            val siClient = SystemIntelligenceClient(appCtx)
-            val canTranscribeOnPhone = siClient.isInstalled() && siClient.hasRuntimePermission()
             val label = if (lang == AppLanguage.ITALIAN) "Nota vocale" else "Voice note"
 
+            // Persist the voice note immediately to SQLite before touching System Intelligence IPC
             val item = CollectionItem(
                 id = itemId,
                 type = ItemType.VOICE,
@@ -281,42 +278,31 @@ class VoiceCaptureOverlayActivity : ComponentActivity() {
                 localMediaPath = file.absolutePath,
                 mimeType = "audio/mp4",
                 audioDurationMs = elapsedMs,
-                aiStatus = if (canRunAi) AiStatus.PENDING else AiStatus.LOCAL_ONLY,
+                aiStatus = AiStatus.PENDING,
             )
             CollectionDatabase.getInstance(appCtx).upsertItem(item)
-            Log.i(TAG, "Saved voice audio $itemId (${file.length()} bytes, ${elapsedMs}ms), canRunAi=$canRunAi, canTranscribe=$canTranscribeOnPhone, mode=$mode")
+            Log.i(TAG, "Saved voice audio $itemId (${file.length()} bytes, ${elapsedMs}ms), mode=$mode")
 
-            if (canRunAi || canTranscribeOnPhone) {
-                val transcribeOnly = !canRunAi || mode == CaptureAnalysisMode.OVERNIGHT
-                val work = OneTimeWorkRequestBuilder<ShortcutAnalyzeWorker>()
-                    .setInputData(
-                        Data.Builder()
-                            .putString(ShortcutAnalyzeWorker.KEY_ITEM_ID, itemId)
-                            .putString(ShortcutAnalyzeWorker.KEY_MODE, mode.key)
-                            .putBoolean(ShortcutAnalyzeWorker.KEY_TRANSCRIBE_ONLY, transcribeOnly)
-                            .build(),
-                    )
-                    .build()
-                WorkManager.getInstance(appCtx).enqueue(work)
-                if (canRunAi && mode == CaptureAnalysisMode.OVERNIGHT) {
-                    OvernightAnalysisScheduler.enqueuePendingOvernightBatch(appCtx)
-                }
-            }
+            val work = OneTimeWorkRequestBuilder<ShortcutAnalyzeWorker>()
+                .setInputData(
+                    Data.Builder()
+                        .putString(ShortcutAnalyzeWorker.KEY_ITEM_ID, itemId)
+                        .putString(ShortcutAnalyzeWorker.KEY_MODE, mode.key)
+                        .build(),
+                )
+                .build()
+            WorkManager.getInstance(appCtx).enqueue(work)
 
             val toastMsg = if (lang == AppLanguage.ITALIAN) {
-                when {
-                    !canRunAi && !canTranscribeOnPhone -> "Nota vocale salvata"
-                    !canRunAi -> "Nota vocale salvata · Trascrizione in corso"
-                    mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD -> "Nota vocale salvata · Trascrizione sul telefono e analisi sull'altro dispositivo"
-                    mode == CaptureAnalysisMode.OVERNIGHT -> "Nota vocale salvata · Trascrizione sul telefono, analisi notturna"
+                when (mode) {
+                    CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD -> "Nota vocale salvata · Trascrizione sul telefono e analisi sull'altro dispositivo"
+                    CaptureAnalysisMode.OVERNIGHT -> "Nota vocale salvata · Trascrizione sul telefono, analisi notturna"
                     else -> "Nota vocale salvata · Trascrizione in corso"
                 }
             } else {
-                when {
-                    !canRunAi && !canTranscribeOnPhone -> "Voice note saved"
-                    !canRunAi -> "Voice note saved · Transcribing on phone"
-                    mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD -> "Voice note saved · Transcribing on phone & offloading analysis"
-                    mode == CaptureAnalysisMode.OVERNIGHT -> "Voice note saved · Transcribing on phone, analyzing overnight"
+                when (mode) {
+                    CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD -> "Voice note saved · Transcribing on phone & offloading analysis"
+                    CaptureAnalysisMode.OVERNIGHT -> "Voice note saved · Transcribing on phone, analyzing overnight"
                     else -> "Voice note saved · Transcribing on phone"
                 }
             }

@@ -35,6 +35,7 @@ import com.nessuno6.mycollection.si.SystemIntelligenceClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 /**
@@ -72,96 +73,85 @@ class ShortcutCaptureReceiver : BroadcastReceiver() {
         val incomingUrl = intent.getStringExtra(EXTRA_SOURCE_URL).orEmpty().trim()
         val mediaTitle = intent.getStringExtra(EXTRA_MEDIA_TITLE).orEmpty().trim()
         val mediaChannel = intent.getStringExtra(EXTRA_MEDIA_CHANNEL).orEmpty().trim()
+        val suppressToast = intent.getBooleanExtra(EXTRA_SUPPRESS_TOAST, false)
 
         val pendingResult = goAsync()
         val appCtx = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val copied = CaptureHelper.copyUriToInternalMedia(appCtx, uri, "png")
-                if (copied != null) {
-                    val itemId = "item_${UUID.randomUUID().toString().take(12)}"
-                    val prefs = CollectionPreferences(appCtx)
-                    val mode = prefs.captureAnalysisMode
-                    val gemini = GeminiClient(appCtx)
-                    val canRunAi = gemini.canAnalyzeForMode(mode)
-                    val resolvedMime = copied.second.ifBlank { "image/png" }
+                // Keep BroadcastReceiver.goAsync() strictly fast & local (<4.5s hard cap):
+                // copy the FileProvider screenshot while the URI grant is alive, insert into
+                // SQLite immediately, and offload network/MediaStore/System Intelligence IPC
+                // to ShortcutAnalyzeWorker so My Collection can NEVER ANR on capture.
+                withTimeoutOrNull(4_500L) {
+                    val copied = CaptureHelper.copyUriToInternalMedia(appCtx, uri, "png")
+                    if (copied != null) {
+                        val itemId = "item_${UUID.randomUUID().toString().take(12)}"
+                        val prefs = CollectionPreferences(appCtx)
+                        val mode = prefs.captureAnalysisMode
+                        val resolvedMime = copied.second.ifBlank { "image/png" }
 
-                    // Resolve URL from browser address bar, YouTube video, or Reddit post
-                    val resolvedUrl = when {
-                        incomingUrl.isNotBlank() -> CaptureHelper.normalizeUrl(incomingUrl)
-                        (sourcePkg.contains("youtube", ignoreCase = true) ||
-                            sourcePkg.contains("newpipe", ignoreCase = true) ||
-                            sourcePkg.contains("libretube", ignoreCase = true)) && mediaTitle.isNotBlank() ->
-                            CaptureHelper.resolveYouTubeWatchUrl(mediaTitle, mediaChannel)
-                        sourcePkg.contains("reddit", ignoreCase = true) && mediaChannel.startsWith("r/", ignoreCase = true) ->
-                            CaptureHelper.resolveRedditUrl(mediaChannel, mediaTitle)
-                        else -> ""
-                    }
+                        // Fast local URL extraction only (YouTube HTTP lookup runs inside ShortcutAnalyzeWorker)
+                        val initialUrl = when {
+                            incomingUrl.isNotBlank() -> CaptureHelper.normalizeUrl(incomingUrl)
+                            sourcePkg.contains("reddit", ignoreCase = true) && mediaChannel.startsWith("r/", ignoreCase = true) ->
+                                CaptureHelper.resolveRedditUrl(mediaChannel, mediaTitle)
+                            else -> ""
+                        }
 
-                    // Also save screenshot to device Gallery (Pictures/My Collection) when enabled
-                    val galleryUri = if (prefs.saveCapturesToGallery) {
-                        CaptureHelper.saveImageToGallery(
-                            context = appCtx,
-                            sourceFile = java.io.File(copied.first),
-                            displayNameHint = mediaTitle.ifBlank { sourceApp.ifBlank { "Screenshot" } },
-                            mimeType = resolvedMime,
-                        )?.toString().orEmpty()
-                    } else {
-                        ""
-                    }
-
-                    val initialTitle = when {
-                        mediaTitle.isNotBlank() -> mediaTitle.take(80)
-                        sourceApp.isNotBlank() -> "$sourceApp screenshot"
-                        else -> "Screenshot"
-                    }
-                    val initialActions = if (resolvedUrl.isNotBlank()) {
-                        CaptureHelper.extractHeuristicActions("", resolvedUrl)
-                    } else {
-                        emptyList()
-                    }
-
-                    val item = CollectionItem(
-                        id = itemId,
-                        type = ItemType.SCREENSHOT,
-                        title = initialTitle,
-                        sourceUrl = resolvedUrl,
-                        sourceAppName = sourceApp.ifBlank { "Shortcut" },
-                        sourceAppPackage = sourcePkg,
-                        mediaUri = galleryUri,
-                        localMediaPath = copied.first,
-                        mimeType = resolvedMime,
-                        contextualActions = initialActions,
-                        aiStatus = if (canRunAi) AiStatus.PENDING else AiStatus.LOCAL_ONLY,
-                    )
-                    CollectionDatabase.getInstance(appCtx).upsertItem(item)
-
-                    if (canRunAi) {
-                        if (mode == CaptureAnalysisMode.OVERNIGHT) {
-                            OvernightAnalysisScheduler.enqueuePendingOvernightBatch(appCtx)
+                        val initialTitle = when {
+                            mediaTitle.isNotBlank() -> mediaTitle.take(80)
+                            sourceApp.isNotBlank() -> "$sourceApp screenshot"
+                            else -> "Screenshot"
+                        }
+                        val initialActions = if (initialUrl.isNotBlank()) {
+                            CaptureHelper.extractHeuristicActions("", initialUrl)
                         } else {
-                            val work = OneTimeWorkRequestBuilder<ShortcutAnalyzeWorker>()
-                                .setInputData(
-                                    Data.Builder()
-                                        .putString(ShortcutAnalyzeWorker.KEY_ITEM_ID, itemId)
-                                        .putString(ShortcutAnalyzeWorker.KEY_MODE, mode.key)
-                                        .build(),
-                                )
-                                .build()
-                            WorkManager.getInstance(appCtx).enqueue(work)
+                            emptyList()
+                        }
+
+                        val item = CollectionItem(
+                            id = itemId,
+                            type = ItemType.SCREENSHOT,
+                            title = initialTitle,
+                            sourceUrl = initialUrl,
+                            sourceAppName = sourceApp.ifBlank { "Shortcut" },
+                            sourceAppPackage = sourcePkg,
+                            mediaUri = "",
+                            localMediaPath = copied.first,
+                            mimeType = resolvedMime,
+                            contextualActions = initialActions,
+                            aiStatus = AiStatus.PENDING,
+                        )
+                        CollectionDatabase.getInstance(appCtx).upsertItem(item)
+
+                        val work = OneTimeWorkRequestBuilder<ShortcutAnalyzeWorker>()
+                            .setInputData(
+                                Data.Builder()
+                                    .putString(ShortcutAnalyzeWorker.KEY_ITEM_ID, itemId)
+                                    .putString(ShortcutAnalyzeWorker.KEY_MODE, mode.key)
+                                    .putString(ShortcutAnalyzeWorker.KEY_MEDIA_TITLE, mediaTitle)
+                                    .putString(ShortcutAnalyzeWorker.KEY_MEDIA_CHANNEL, mediaChannel)
+                                    .putBoolean(ShortcutAnalyzeWorker.KEY_SAVE_TO_GALLERY, prefs.saveCapturesToGallery)
+                                    .build(),
+                            )
+                            .build()
+                        WorkManager.getInstance(appCtx).enqueue(work)
+
+                        if (!suppressToast) {
+                            val toastText = when (mode) {
+                                CaptureAnalysisMode.OVERNIGHT -> "Saved · will analyze overnight"
+                                CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD -> "Saved · offloading to charging device"
+                                else -> "Saved to My Collection"
+                            }
+                            CoroutineScope(Dispatchers.Main).launch {
+                                Toast.makeText(appCtx, toastText, Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
-
-                    val toastText = when {
-                        !canRunAi -> "Saved (connect System Intelligence to analyze)"
-                        mode == CaptureAnalysisMode.OVERNIGHT -> "Saved · will analyze overnight"
-                        mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD -> "Saved · offloading to charging device"
-                        else -> "Saved to My Collection"
-                    }
-                    CoroutineScope(Dispatchers.Main).launch {
-                        Toast.makeText(appCtx, toastText, Toast.LENGTH_SHORT).show()
-                    }
                 }
+            } catch (t: Throwable) {
+                Log.e("ShortcutCaptureReceiver", "Failed to persist captured screenshot", t)
             } finally {
                 pendingResult.finish()
             }
@@ -182,73 +172,59 @@ class ShortcutCaptureReceiver : BroadcastReceiver() {
         val appCtx = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val copied = CaptureHelper.copyUriToInternalMedia(appCtx, uri, "m4a")
-                if (copied != null) {
-                    val prefs = CollectionPreferences(appCtx)
-                    val mode = prefs.captureAnalysisMode
-                    val lang = com.nessuno6.mycollection.ui.AppLanguage.fromCode(
-                        prefs.appLanguageCode.ifBlank { null },
-                    )
-                    val itemId = "item_${UUID.randomUUID().toString().take(12)}"
-                    val gemini = GeminiClient(appCtx)
-                    val canRunAi = gemini.canAnalyzeForMode(mode)
-                    val siClient = SystemIntelligenceClient(appCtx)
-                    val canTranscribeOnPhone = siClient.isInstalled() && siClient.hasRuntimePermission()
-                    val label = if (lang == com.nessuno6.mycollection.ui.AppLanguage.ITALIAN) "Nota vocale" else "Voice note"
+                withTimeoutOrNull(4_500L) {
+                    val copied = CaptureHelper.copyUriToInternalMedia(appCtx, uri, "m4a")
+                    if (copied != null) {
+                        val prefs = CollectionPreferences(appCtx)
+                        val mode = prefs.captureAnalysisMode
+                        val lang = com.nessuno6.mycollection.ui.AppLanguage.fromCode(
+                            prefs.appLanguageCode.ifBlank { null },
+                        )
+                        val itemId = "item_${UUID.randomUUID().toString().take(12)}"
+                        val label = if (lang == com.nessuno6.mycollection.ui.AppLanguage.ITALIAN) "Nota vocale" else "Voice note"
 
-                    val item = CollectionItem(
-                        id = itemId,
-                        type = ItemType.VOICE,
-                        title = label,
-                        sourceAppName = label,
-                        localMediaPath = copied.first,
-                        mimeType = "audio/mp4",
-                        audioDurationMs = durationMs,
-                        aiStatus = if (canRunAi) AiStatus.PENDING else AiStatus.LOCAL_ONLY,
-                    )
-                    CollectionDatabase.getInstance(appCtx).upsertItem(item)
+                        val item = CollectionItem(
+                            id = itemId,
+                            type = ItemType.VOICE,
+                            title = label,
+                            sourceAppName = label,
+                            localMediaPath = copied.first,
+                            mimeType = "audio/mp4",
+                            audioDurationMs = durationMs,
+                            aiStatus = AiStatus.PENDING,
+                        )
+                        CollectionDatabase.getInstance(appCtx).upsertItem(item)
 
-                    // Step 1: Always transcribe ON THE PHONE via System Intelligence's Whisper Base INT8 model.
-                    // Step 2: Offload analysis of the transcript to the charging paired device (or follow
-                    // My Collection's explicit Auto-analysis / fallback rules).
-                    if (canRunAi || canTranscribeOnPhone) {
-                        val transcribeOnly = !canRunAi || mode == CaptureAnalysisMode.OVERNIGHT
                         val work = OneTimeWorkRequestBuilder<ShortcutAnalyzeWorker>()
                             .setInputData(
                                 Data.Builder()
                                     .putString(ShortcutAnalyzeWorker.KEY_ITEM_ID, itemId)
                                     .putString(ShortcutAnalyzeWorker.KEY_MODE, mode.key)
-                                    .putBoolean(ShortcutAnalyzeWorker.KEY_TRANSCRIBE_ONLY, transcribeOnly)
                                     .build(),
                             )
                             .build()
                         WorkManager.getInstance(appCtx).enqueue(work)
-                        if (canRunAi && mode == CaptureAnalysisMode.OVERNIGHT) {
-                            OvernightAnalysisScheduler.enqueuePendingOvernightBatch(appCtx)
-                        }
-                    }
 
-                    val toastText = if (lang == com.nessuno6.mycollection.ui.AppLanguage.ITALIAN) {
-                        when {
-                            !canRunAi && !canTranscribeOnPhone -> "Nota vocale salvata"
-                            !canRunAi -> "Nota vocale salvata · Trascrizione in corso"
-                            mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD -> "Nota vocale salvata · Trascrizione e invio all'altro dispositivo"
-                            mode == CaptureAnalysisMode.OVERNIGHT -> "Nota vocale salvata · Analisi notturna"
-                            else -> "Nota vocale salvata · Trascrizione in corso"
+                        val toastText = if (lang == com.nessuno6.mycollection.ui.AppLanguage.ITALIAN) {
+                            when (mode) {
+                                CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD -> "Nota vocale salvata · Trascrizione e invio all'altro dispositivo"
+                                CaptureAnalysisMode.OVERNIGHT -> "Nota vocale salvata · Analisi notturna"
+                                else -> "Nota vocale salvata · Trascrizione in corso"
+                            }
+                        } else {
+                            when (mode) {
+                                CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD -> "Voice note saved · Transcribing & offloading to other device"
+                                CaptureAnalysisMode.OVERNIGHT -> "Voice note saved · Will analyze overnight"
+                                else -> "Voice note saved · Transcribing"
+                            }
                         }
-                    } else {
-                        when {
-                            !canRunAi && !canTranscribeOnPhone -> "Voice note saved"
-                            !canRunAi -> "Voice note saved · Transcribing"
-                            mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD -> "Voice note saved · Transcribing & offloading to other device"
-                            mode == CaptureAnalysisMode.OVERNIGHT -> "Voice note saved · Will analyze overnight"
-                            else -> "Voice note saved · Transcribing"
+                        CoroutineScope(Dispatchers.Main).launch {
+                            Toast.makeText(appCtx, toastText, Toast.LENGTH_SHORT).show()
                         }
-                    }
-                    CoroutineScope(Dispatchers.Main).launch {
-                        Toast.makeText(appCtx, toastText, Toast.LENGTH_SHORT).show()
                     }
                 }
+            } catch (t: Throwable) {
+                Log.e("ShortcutCaptureReceiver", "Failed to persist voice audio", t)
             } finally {
                 pendingResult.finish()
             }
@@ -262,55 +238,50 @@ class ShortcutCaptureReceiver : BroadcastReceiver() {
         val appCtx = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val prefs = CollectionPreferences(appCtx)
-                val mode = prefs.captureAnalysisMode
-                val lang = com.nessuno6.mycollection.ui.AppLanguage.fromCode(
-                    prefs.appLanguageCode.ifBlank { null },
-                )
-                val itemId = "item_${UUID.randomUUID().toString().take(12)}"
-                val cleanTitle = transcript.lines().firstOrNull()?.trim()?.take(64).orEmpty().ifBlank {
-                    if (lang == com.nessuno6.mycollection.ui.AppLanguage.ITALIAN) "Nota vocale" else "Voice note"
-                }
-                val heuristicActions = CaptureHelper.extractHeuristicActions(transcript, "")
-                val gemini = GeminiClient(appCtx)
-                val canAnalyze = gemini.canAnalyzeForMode(mode)
+                withTimeoutOrNull(4_500L) {
+                    val prefs = CollectionPreferences(appCtx)
+                    val mode = prefs.captureAnalysisMode
+                    val lang = com.nessuno6.mycollection.ui.AppLanguage.fromCode(
+                        prefs.appLanguageCode.ifBlank { null },
+                    )
+                    val itemId = "item_${UUID.randomUUID().toString().take(12)}"
+                    val cleanTitle = transcript.lines().firstOrNull()?.trim()?.take(64).orEmpty().ifBlank {
+                        if (lang == com.nessuno6.mycollection.ui.AppLanguage.ITALIAN) "Nota vocale" else "Voice note"
+                    }
+                    val heuristicActions = CaptureHelper.extractHeuristicActions(transcript, "")
 
-                val item = CollectionItem(
-                    id = itemId,
-                    type = ItemType.VOICE,
-                    title = cleanTitle,
-                    bodyText = transcript,
-                    sourceAppName = if (lang == com.nessuno6.mycollection.ui.AppLanguage.ITALIAN) "Nota vocale" else "Voice note",
-                    contextualActions = heuristicActions,
-                    aiStatus = if (canAnalyze) AiStatus.PENDING else AiStatus.LOCAL_ONLY,
-                )
-                CollectionDatabase.getInstance(appCtx).upsertItem(item)
+                    val item = CollectionItem(
+                        id = itemId,
+                        type = ItemType.VOICE,
+                        title = cleanTitle,
+                        bodyText = transcript,
+                        sourceAppName = if (lang == com.nessuno6.mycollection.ui.AppLanguage.ITALIAN) "Nota vocale" else "Voice note",
+                        contextualActions = heuristicActions,
+                        aiStatus = AiStatus.PENDING,
+                    )
+                    CollectionDatabase.getInstance(appCtx).upsertItem(item)
 
-                // On-device transcription already completed; analyze according to My Collection's configured mode
-                if (canAnalyze) {
-                    if (mode == CaptureAnalysisMode.OVERNIGHT) {
-                        OvernightAnalysisScheduler.enqueuePendingOvernightBatch(appCtx)
+                    val work = OneTimeWorkRequestBuilder<ShortcutAnalyzeWorker>()
+                        .setInputData(
+                            Data.Builder()
+                                .putString(ShortcutAnalyzeWorker.KEY_ITEM_ID, itemId)
+                                .putString(ShortcutAnalyzeWorker.KEY_MODE, mode.key)
+                                .build(),
+                        )
+                        .build()
+                    WorkManager.getInstance(appCtx).enqueue(work)
+
+                    val toastMsg = if (lang == com.nessuno6.mycollection.ui.AppLanguage.ITALIAN) {
+                        "Nota vocale salvata · Analisi in corso"
                     } else {
-                        val work = OneTimeWorkRequestBuilder<ShortcutAnalyzeWorker>()
-                            .setInputData(
-                                Data.Builder()
-                                    .putString(ShortcutAnalyzeWorker.KEY_ITEM_ID, itemId)
-                                    .putString(ShortcutAnalyzeWorker.KEY_MODE, mode.key)
-                                    .build(),
-                            )
-                            .build()
-                        WorkManager.getInstance(appCtx).enqueue(work)
+                        "Voice note saved · Analysing"
+                    }
+                    CoroutineScope(Dispatchers.Main).launch {
+                        Toast.makeText(appCtx, toastMsg, Toast.LENGTH_SHORT).show()
                     }
                 }
-
-                val toastMsg = if (lang == com.nessuno6.mycollection.ui.AppLanguage.ITALIAN) {
-                    if (canAnalyze) "Nota vocale salvata · Analisi in corso" else "Nota vocale salvata"
-                } else {
-                    if (canAnalyze) "Voice note saved · Analysing" else "Voice note saved"
-                }
-                CoroutineScope(Dispatchers.Main).launch {
-                    Toast.makeText(appCtx, toastMsg, Toast.LENGTH_SHORT).show()
-                }
+            } catch (t: Throwable) {
+                Log.e("ShortcutCaptureReceiver", "Failed to persist voice transcript", t)
             } finally {
                 pendingResult.finish()
             }
@@ -328,6 +299,7 @@ class ShortcutCaptureReceiver : BroadcastReceiver() {
         const val EXTRA_SOURCE_URL = "extra_source_url"
         const val EXTRA_MEDIA_TITLE = "extra_media_title"
         const val EXTRA_MEDIA_CHANNEL = "extra_media_channel"
+        const val EXTRA_SUPPRESS_TOAST = "extra_suppress_toast"
     }
 }
 
@@ -342,12 +314,61 @@ class ShortcutAnalyzeWorker(
         var item = db.getItemById(itemId) ?: return Result.success()
         val gemini = GeminiClient(applicationContext)
         val mode = CaptureAnalysisMode.fromKey(inputData.getString(KEY_MODE))
-        val transcribeOnly = inputData.getBoolean(KEY_TRANSCRIBE_ONLY, false)
+        val transcribeOnlyFlag = inputData.getBoolean(KEY_TRANSCRIBE_ONLY, false)
+        val mediaTitle = inputData.getString(KEY_MEDIA_TITLE).orEmpty().trim()
+        val mediaChannel = inputData.getString(KEY_MEDIA_CHANNEL).orEmpty().trim()
+        val saveToGallery = inputData.getBoolean(KEY_SAVE_TO_GALLERY, false)
+
+        // Step 0 for screenshots: resolve YouTube watch URL (network) & copy to device Gallery
+        // safely inside WorkManager instead of inside BroadcastReceiver.goAsync().
+        if (item.type == ItemType.SCREENSHOT) {
+            var enriched = item
+            var changed = false
+            val srcPkg = item.sourceAppPackage
+            if (enriched.sourceUrl.isBlank() &&
+                mediaTitle.isNotBlank() &&
+                (srcPkg.contains("youtube", ignoreCase = true) ||
+                    srcPkg.contains("newpipe", ignoreCase = true) ||
+                    srcPkg.contains("libretube", ignoreCase = true))
+            ) {
+                val ytUrl = CaptureHelper.resolveYouTubeWatchUrl(mediaTitle, mediaChannel)
+                if (ytUrl.isNotBlank()) {
+                    val actions = (CaptureHelper.extractHeuristicActions("", ytUrl) + enriched.contextualActions)
+                        .distinctBy { it.type to it.value }
+                    enriched = enriched.copy(sourceUrl = ytUrl, contextualActions = actions)
+                    changed = true
+                }
+            }
+            if (saveToGallery && enriched.mediaUri.isBlank() && enriched.localMediaPath.isNotBlank()) {
+                val galleryUri = CaptureHelper.saveImageToGallery(
+                    context = applicationContext,
+                    sourceFile = java.io.File(enriched.localMediaPath),
+                    displayNameHint = mediaTitle.ifBlank { enriched.sourceAppName.ifBlank { "Screenshot" } },
+                    mimeType = enriched.mimeType.ifBlank { "image/png" },
+                )?.toString().orEmpty()
+                if (galleryUri.isNotBlank()) {
+                    enriched = enriched.copy(mediaUri = galleryUri)
+                    changed = true
+                }
+            }
+            if (changed) {
+                item = enriched.copy(updatedAtMs = System.currentTimeMillis())
+                db.upsertItem(item)
+            }
+        }
 
         // Step 1 for voice recordings: ALWAYS transcribe on-phone first via System Intelligence
         // Whisper and immediately persist the transcript to SQLite BEFORE any LLM / peer offload
         // analysis so the transcript is never lost if Step 2 fails, times out, or waits for a peer.
+        val canRunAi = gemini.canAnalyzeForMode(mode)
+        val transcribeOnly = transcribeOnlyFlag || !canRunAi || mode == CaptureAnalysisMode.OVERNIGHT
+
         if (item.type == ItemType.VOICE && item.bodyText.isBlank()) {
+            val siClient = SystemIntelligenceClient(applicationContext)
+            if (!siClient.isInstalled() || !siClient.hasRuntimePermission()) {
+                db.upsertItem(item.copy(aiStatus = AiStatus.LOCAL_ONLY, updatedAtMs = System.currentTimeMillis()))
+                return Result.success()
+            }
             val txRes = gemini.transcribeVoiceItemOnPhone(item)
             val transcript = txRes.getOrNull()?.trim().orEmpty()
             if (transcript.isNotBlank()) {
@@ -368,7 +389,7 @@ class ShortcutAnalyzeWorker(
                 if (transcribeOnly) {
                     db.upsertItem(
                         item.copy(
-                            aiStatus = if (mode == CaptureAnalysisMode.OVERNIGHT) AiStatus.PENDING else AiStatus.FAILED,
+                            aiStatus = if (mode == CaptureAnalysisMode.OVERNIGHT && canRunAi) AiStatus.PENDING else AiStatus.FAILED,
                             updatedAtMs = System.currentTimeMillis(),
                         ),
                     )
@@ -380,12 +401,22 @@ class ShortcutAnalyzeWorker(
             }
         }
 
+        if (!canRunAi) {
+            if (item.aiStatus == AiStatus.PENDING) {
+                db.upsertItem(item.copy(aiStatus = AiStatus.LOCAL_ONLY, updatedAtMs = System.currentTimeMillis()))
+            }
+            return Result.success()
+        }
+        if (mode == CaptureAnalysisMode.OVERNIGHT) {
+            OvernightAnalysisScheduler.enqueuePendingOvernightBatch(applicationContext)
+            return Result.success()
+        }
         if (transcribeOnly) {
             return Result.success()
         }
-        if (!gemini.canAnalyzeForMode(mode)) return Result.success()
 
         val enginePref = when (mode) {
+            CaptureAnalysisMode.PRIORITY_LADDER -> AnalysisEnginePreference.PRIORITY_LADDER
             CaptureAnalysisMode.IMMEDIATE_ON_DEVICE -> AnalysisEnginePreference.ON_DEVICE_ONLY
             CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD -> AnalysisEnginePreference.PEER_OFFLOAD_ONLY
             CaptureAnalysisMode.IMMEDIATE_API -> AnalysisEnginePreference.CLOUD_PREFERRED
@@ -428,7 +459,7 @@ class ShortcutAnalyzeWorker(
                     updatedAtMs = System.currentTimeMillis(),
                 )
                 db.upsertItem(updated)
-                val notifTitle = if (mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD && outcome.engineLabel.isNotBlank()) {
+                val notifTitle = if (outcome.isOffloaded && outcome.engineLabel.isNotBlank()) {
                     "$finalTitle · ${outcome.engineLabel}"
                 } else {
                     finalTitle
@@ -535,6 +566,9 @@ class ShortcutAnalyzeWorker(
         const val KEY_ITEM_ID = "item_id"
         const val KEY_MODE = "analysis_mode"
         const val KEY_TRANSCRIBE_ONLY = "transcribe_only"
+        const val KEY_MEDIA_TITLE = "media_title"
+        const val KEY_MEDIA_CHANNEL = "media_channel"
+        const val KEY_SAVE_TO_GALLERY = "save_to_gallery"
         const val EXTRA_OFFLOAD_CHOICE_ITEM_ID = "extra_offload_choice_item_id"
         private const val CHANNEL_CAPTURES = "my_collection_captures"
         private const val NOTIF_ID_CAPTURE = 4310

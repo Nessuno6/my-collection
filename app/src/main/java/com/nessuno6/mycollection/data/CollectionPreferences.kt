@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.security.KeyStore
@@ -98,12 +99,42 @@ enum class ThinkingLevel(val apiValue: String?, val label: String) {
     }
 }
 
+@Serializable
+enum class AnalysisStepKind {
+    PEER,
+    ON_DEVICE,
+    API_KEY,
+}
+
+@Serializable
+data class AnalysisPriorityStep(
+    val id: String,
+    val kind: AnalysisStepKind,
+    val enabled: Boolean = true,
+    val peerId: String = "",
+    val peerName: String = "",
+    val isPc: Boolean = false,
+    val requireCharging: Boolean = true,
+) {
+    companion object {
+        const val ID_ON_DEVICE = "on_device"
+        const val ID_API_KEY = "api_key"
+        fun peerStepId(peerId: String): String = "peer:$peerId"
+    }
+}
+
 enum class CaptureAnalysisMode(
     val key: String,
     val label: String,
     val shortLabel: String,
     val summary: String,
 ) {
+    PRIORITY_LADDER(
+        key = "PRIORITY_LADDER",
+        label = "Priority ladder (On-demand)",
+        shortLabel = "Priority ladder",
+        summary = "Try each enabled option in order (e.g. tablet if charging → desktop PC → this device → API key)",
+    ),
     IMMEDIATE_ON_DEVICE(
         key = "IMMEDIATE_ON_DEVICE",
         label = "Right away (On-device)",
@@ -132,7 +163,7 @@ enum class CaptureAnalysisMode(
 
     companion object {
         fun fromKey(raw: String?): CaptureAnalysisMode =
-            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: IMMEDIATE_ON_DEVICE
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: PRIORITY_LADDER
     }
 }
 
@@ -147,6 +178,7 @@ data class GeminiModelOption(
 
 class CollectionPreferences(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("my_collection_prefs", Context.MODE_PRIVATE)
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     var geminiModel: String
         get() {
@@ -181,15 +213,216 @@ class CollectionPreferences(context: Context) {
         modelIds.associateWith { getThinkingLevel(it) }
 
     var captureAnalysisMode: CaptureAnalysisMode
-        get() = CaptureAnalysisMode.fromKey(
-            prefs.getString("capture_analysis_mode", CaptureAnalysisMode.IMMEDIATE_ON_DEVICE.key),
-        )
+        get() {
+            val parsed = CaptureAnalysisMode.fromKey(
+                prefs.getString("capture_analysis_mode", CaptureAnalysisMode.PRIORITY_LADDER.key),
+            )
+            return if (parsed == CaptureAnalysisMode.OVERNIGHT) {
+                CaptureAnalysisMode.OVERNIGHT
+            } else {
+                CaptureAnalysisMode.PRIORITY_LADDER
+            }
+        }
         set(value) = prefs.edit().putString("capture_analysis_mode", value.key).apply()
+
+    var analysisPriorityLadder: List<AnalysisPriorityStep>
+        get() {
+            val raw = prefs.getString(KEY_PRIORITY_LADDER, null)
+            if (raw.isNullOrBlank()) return defaultPriorityLadder(emptyList())
+            return runCatching {
+                json.decodeFromString<List<AnalysisPriorityStep>>(raw)
+            }.getOrDefault(defaultPriorityLadder(emptyList()))
+        }
+        set(value) {
+            val normalized = ensureCoreSteps(value)
+            prefs.edit().putString(KEY_PRIORITY_LADDER, json.encodeToString(normalized)).apply()
+        }
+
+    fun hasSavedPriorityLadder(): Boolean = !prefs.getString(KEY_PRIORITY_LADDER, null).isNullOrBlank()
+
+    fun reconcilePriorityLadder(
+        knownPeers: List<com.nessuno6.mycollection.si.PeerDeviceSnapshot>,
+    ): List<AnalysisPriorityStep> {
+        if (!hasSavedPriorityLadder()) {
+            val initial = defaultPriorityLadder(knownPeers)
+            if (knownPeers.isNotEmpty()) {
+                analysisPriorityLadder = initial
+            }
+            return initial
+        }
+        val current = analysisPriorityLadder.toMutableList()
+        val byPeerId = knownPeers.associateBy { it.peerId }
+        var changed = false
+
+        // Update names / PC flag for already-known peers without disturbing user ordering
+        for (i in current.indices) {
+            val step = current[i]
+            if (step.kind == AnalysisStepKind.PEER) {
+                val fresh = byPeerId[step.peerId]
+                if (fresh != null) {
+                    val updated = step.copy(
+                        peerName = fresh.peerName.ifBlank { step.peerName },
+                        isPc = fresh.isPc,
+                        requireCharging = if (fresh.isPc) false else step.requireCharging,
+                    )
+                    if (updated != step) {
+                        current[i] = updated
+                        changed = true
+                    }
+                }
+            }
+        }
+
+        // Insert any newly paired peers in smart default slots:
+        // non-PC devices (e.g. Tab S12 Ultra) before the first PC peer or before On-device;
+        // PC devices right before On-device.
+        val existingIds = current.map { it.id }.toSet()
+        val newPeers = knownPeers
+            .filter { AnalysisPriorityStep.peerStepId(it.peerId) !in existingIds }
+            .sortedWith(compareBy<com.nessuno6.mycollection.si.PeerDeviceSnapshot> { it.isPc }.thenBy { it.peerName.lowercase() })
+
+        for (peer in newPeers) {
+            val newStep = AnalysisPriorityStep(
+                id = AnalysisPriorityStep.peerStepId(peer.peerId),
+                kind = AnalysisStepKind.PEER,
+                enabled = true,
+                peerId = peer.peerId,
+                peerName = peer.peerName.ifBlank { "Paired device" },
+                isPc = peer.isPc,
+                requireCharging = !peer.isPc,
+            )
+            val insertIdx = if (!peer.isPc) {
+                val firstPcIdx = current.indexOfFirst { it.kind == AnalysisStepKind.PEER && it.isPc }
+                val firstNonPeerIdx = current.indexOfFirst { it.kind != AnalysisStepKind.PEER }
+                when {
+                    firstPcIdx >= 0 -> firstPcIdx
+                    firstNonPeerIdx >= 0 -> firstNonPeerIdx
+                    else -> current.size
+                }
+            } else {
+                val firstNonPeerIdx = current.indexOfFirst { it.kind != AnalysisStepKind.PEER }
+                if (firstNonPeerIdx >= 0) firstNonPeerIdx else current.size
+            }
+            current.add(insertIdx, newStep)
+            changed = true
+        }
+
+        val normalized = ensureCoreSteps(current)
+        if (changed || normalized.size != current.size) {
+            analysisPriorityLadder = normalized
+        }
+        return normalized
+    }
+
+    fun resetPriorityLadder(
+        knownPeers: List<com.nessuno6.mycollection.si.PeerDeviceSnapshot>,
+    ): List<AnalysisPriorityStep> {
+        val mergedPeers = if (knownPeers.isNotEmpty()) {
+            knownPeers
+        } else {
+            analysisPriorityLadder
+                .filter { it.kind == AnalysisStepKind.PEER && it.peerId.isNotBlank() }
+                .map {
+                    com.nessuno6.mycollection.si.PeerDeviceSnapshot(
+                        peerId = it.peerId,
+                        peerName = it.peerName,
+                        isPc = it.isPc,
+                    )
+                }
+        }
+        val fresh = defaultPriorityLadder(mergedPeers)
+        analysisPriorityLadder = fresh
+        return fresh
+    }
+
+    private fun ensureCoreSteps(steps: List<AnalysisPriorityStep>): List<AnalysisPriorityStep> {
+        val out = steps.distinctBy { it.id }.toMutableList()
+        if (out.none { it.kind == AnalysisStepKind.ON_DEVICE }) {
+            out.add(
+                AnalysisPriorityStep(
+                    id = AnalysisPriorityStep.ID_ON_DEVICE,
+                    kind = AnalysisStepKind.ON_DEVICE,
+                    enabled = true,
+                    requireCharging = false,
+                ),
+            )
+        }
+        if (out.none { it.kind == AnalysisStepKind.API_KEY }) {
+            out.add(
+                AnalysisPriorityStep(
+                    id = AnalysisPriorityStep.ID_API_KEY,
+                    kind = AnalysisStepKind.API_KEY,
+                    enabled = true,
+                    requireCharging = false,
+                ),
+            )
+        }
+        return out
+    }
+
+    private fun defaultPriorityLadder(
+        knownPeers: List<com.nessuno6.mycollection.si.PeerDeviceSnapshot>,
+    ): List<AnalysisPriorityStep> {
+        val out = mutableListOf<AnalysisPriorityStep>()
+        // 1. Mobile / tablet paired devices first (requireCharging = true by default, e.g. Tab S12 Ultra if charging)
+        knownPeers
+            .filter { !it.isPc }
+            .sortedBy { it.peerName.lowercase() }
+            .forEach { p ->
+                out.add(
+                    AnalysisPriorityStep(
+                        id = AnalysisPriorityStep.peerStepId(p.peerId),
+                        kind = AnalysisStepKind.PEER,
+                        enabled = true,
+                        peerId = p.peerId,
+                        peerName = p.peerName.ifBlank { "Paired device" },
+                        isPc = false,
+                        requireCharging = true,
+                    ),
+                )
+            }
+        // 2. Desktop PC paired devices second (always plugged in)
+        knownPeers
+            .filter { it.isPc }
+            .sortedBy { it.peerName.lowercase() }
+            .forEach { p ->
+                out.add(
+                    AnalysisPriorityStep(
+                        id = AnalysisPriorityStep.peerStepId(p.peerId),
+                        kind = AnalysisStepKind.PEER,
+                        enabled = true,
+                        peerId = p.peerId,
+                        peerName = p.peerName.ifBlank { "Desktop PC" },
+                        isPc = true,
+                        requireCharging = false,
+                    ),
+                )
+            }
+        // 3. On-device local model
+        out.add(
+            AnalysisPriorityStep(
+                id = AnalysisPriorityStep.ID_ON_DEVICE,
+                kind = AnalysisStepKind.ON_DEVICE,
+                enabled = true,
+                requireCharging = false,
+            ),
+        )
+        // 4. Gemini Cloud API key
+        out.add(
+            AnalysisPriorityStep(
+                id = AnalysisPriorityStep.ID_API_KEY,
+                kind = AnalysisStepKind.API_KEY,
+                enabled = true,
+                requireCharging = false,
+            ),
+        )
+        return out
+    }
 
     var autoAnalyzeOnCapture: Boolean
         get() = captureAnalysisMode != CaptureAnalysisMode.OVERNIGHT
         set(value) {
-            captureAnalysisMode = if (value) CaptureAnalysisMode.IMMEDIATE_ON_DEVICE else CaptureAnalysisMode.OVERNIGHT
+            captureAnalysisMode = if (value) CaptureAnalysisMode.PRIORITY_LADDER else CaptureAnalysisMode.OVERNIGHT
         }
 
     var includeSystemIntelligenceInAskAi: Boolean
@@ -267,6 +500,7 @@ class CollectionPreferences(context: Context) {
         set(value) = prefs.edit().putInt("active_key_cursor", value.coerceAtLeast(0)).apply()
 
     companion object {
+        private const val KEY_PRIORITY_LADDER = "analysis_priority_ladder_v1"
         const val DEFAULT_GEMINI_MODEL = "gemini-helium"
         val MODEL_CATALOG = listOf(
             GeminiModelOption("gemini-helium", "Gemini Helium", "Gemini 4", supportsThinking = true, supportsXHigh = true, defaultThinking = ThinkingLevel.HIGH),

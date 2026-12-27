@@ -5,6 +5,8 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import com.nessuno6.mycollection.capture.CaptureHelper
 import com.nessuno6.mycollection.data.AiPrivacyMode
+import com.nessuno6.mycollection.data.AnalysisPriorityStep
+import com.nessuno6.mycollection.data.AnalysisStepKind
 import com.nessuno6.mycollection.data.AskAiMessage
 import com.nessuno6.mycollection.data.CaptureAnalysisMode
 import com.nessuno6.mycollection.data.CollectionItem
@@ -54,6 +56,7 @@ data class GeminiAskResponse(
 
 enum class AnalysisEnginePreference {
     AUTO,
+    PRIORITY_LADDER,
     ON_DEVICE_ONLY,
     PEER_OFFLOAD_ONLY,
     CLOUD_PREFERRED,
@@ -89,9 +92,9 @@ class GeminiClient(private val context: Context) {
         val cfg = siClient.fetchAiConfig()
         if (cfg != null) {
             if (cfg.hasApiKeys || cfg.localLlmReady) return true
-            if (mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD) return true
+            if (mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD || mode == CaptureAnalysisMode.PRIORITY_LADDER) return true
         }
-        if (mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD &&
+        if ((mode == CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD || mode == CaptureAnalysisMode.PRIORITY_LADDER) &&
             siClient.isInstalled() &&
             siClient.hasRuntimePermission()
         ) {
@@ -161,12 +164,23 @@ class GeminiClient(private val context: Context) {
 
             val resolvedPref = when (enginePreference) {
                 AnalysisEnginePreference.AUTO -> when (CollectionPreferences(context).captureAnalysisMode) {
+                    CaptureAnalysisMode.PRIORITY_LADDER -> AnalysisEnginePreference.PRIORITY_LADDER
                     CaptureAnalysisMode.IMMEDIATE_ON_DEVICE -> AnalysisEnginePreference.ON_DEVICE_ONLY
                     CaptureAnalysisMode.IMMEDIATE_PEER_OFFLOAD -> AnalysisEnginePreference.PEER_OFFLOAD_ONLY
                     CaptureAnalysisMode.IMMEDIATE_API -> AnalysisEnginePreference.CLOUD_PREFERRED
-                    CaptureAnalysisMode.OVERNIGHT -> AnalysisEnginePreference.CLOUD_PREFERRED
+                    CaptureAnalysisMode.OVERNIGHT -> AnalysisEnginePreference.PRIORITY_LADDER
                 }
                 else -> enginePreference
+            }
+
+            if (resolvedPref == AnalysisEnginePreference.PRIORITY_LADDER) {
+                return@withContext analyzeItemWithPriorityLadder(
+                    workingItem = workingItem,
+                    mediaUri = mediaUri,
+                    mediaKind = mediaKind,
+                    phoneTranscript = phoneTranscript,
+                    attachPhoneTranscript = ::attachPhoneTranscript,
+                )
             }
 
             if (resolvedPref == AnalysisEnginePreference.PEER_OFFLOAD_ONLY) {
@@ -225,6 +239,139 @@ class GeminiClient(private val context: Context) {
                 IllegalStateException("Connect System Intelligence or enable an on-device or cloud model first"),
             )
         }
+
+    /**
+     * Executes the user's ordered on-demand priority ladder from top to bottom
+     * (e.g. Tab S12 Ultra if charging -> Desktop PC -> On-device -> Gemini API key).
+     * Automatically skips offline / unplugged / unconfigured rungs and falls through to the next rung.
+     */
+    private suspend fun analyzeItemWithPriorityLadder(
+        workingItem: CollectionItem,
+        mediaUri: Uri?,
+        mediaKind: String?,
+        phoneTranscript: String,
+        attachPhoneTranscript: (ItemAnalysisOutcome) -> ItemAnalysisOutcome,
+    ): Result<ItemAnalysisOutcome> {
+        val prefs = CollectionPreferences(context)
+        val peerStatus = siClient.probePeerOffloadStatus(allowInternet = true, waitMs = 1_000L)
+        val ladder = prefs.reconcilePriorityLadder(peerStatus.peers)
+        val enabledSteps = ladder.filter { it.enabled }
+        if (enabledSteps.isEmpty()) {
+            return Result.failure(IllegalStateException("Enable at least one step in your Auto-analysis priority ladder"))
+        }
+
+        val livePeersById = peerStatus.peers.associateBy { it.peerId }
+        val cfg = siClient.fetchAiConfig()
+        val canUseCloud = cfg != null &&
+            cfg.hasApiKeys &&
+            cfg.privacyMode != AiPrivacyMode.ON_DEVICE_ONLY &&
+            cfg.allowCollectionInCloud &&
+            !workingItem.isPrivate
+        var localAvailableCache: Boolean? = null
+        suspend fun isLocalAvailable(): Boolean {
+            localAvailableCache?.let { return it }
+            val ready = cfg?.localLlmReady == true || siClient.probeLocalLlmStatus().first
+            localAvailableCache = ready
+            return ready
+        }
+
+        var currentItem = workingItem
+        var cachedOcr = phoneTranscript
+        val failureReasons = mutableListOf<String>()
+        var onlyPeersEnabled = enabledSteps.all { it.kind == AnalysisStepKind.PEER }
+
+        for (step in enabledSteps) {
+            when (step.kind) {
+                AnalysisStepKind.PEER -> {
+                    val live = livePeersById[step.peerId]
+                    val label = step.peerName.ifBlank { live?.peerName ?: "Paired device" }
+                    if (live != null) {
+                        if (!live.isOnline) {
+                            failureReasons += "$label offline"
+                            continue
+                        }
+                        if (step.requireCharging && !live.isPc && !live.charging) {
+                            failureReasons += "$label not charging"
+                            continue
+                        }
+                        if (!live.computeEnabled) {
+                            failureReasons += "$label offload disabled"
+                            continue
+                        }
+                    }
+                    val peerRes = analyzeItemOnDevice(
+                        item = currentItem,
+                        mediaUri = mediaUri,
+                        mediaKind = mediaKind,
+                        preferPeerOffload = true,
+                        allowLocalFallback = false,
+                        targetPeerId = step.peerId,
+                        peerRequireCharging = step.requireCharging && !step.isPc,
+                    )
+                    if (peerRes.isSuccess) {
+                        return Result.success(attachPhoneTranscript(peerRes.getOrThrow()))
+                    }
+                    val err = peerRes.exceptionOrNull()
+                    if (err is PeerOffloadUnavailableException && err.extractedOcr.isNotBlank() && cachedOcr.isBlank()) {
+                        cachedOcr = err.extractedOcr
+                        if (currentItem.bodyText.isBlank()) {
+                            currentItem = currentItem.copy(bodyText = cachedOcr)
+                        }
+                    }
+                    failureReasons += err?.message?.take(60) ?: "$label unavailable"
+                }
+
+                AnalysisStepKind.ON_DEVICE -> {
+                    if (!isLocalAvailable()) {
+                        failureReasons += "On-device model not ready"
+                        continue
+                    }
+                    val localRes = analyzeItemOnDevice(
+                        item = currentItem,
+                        mediaUri = mediaUri,
+                        mediaKind = mediaKind,
+                        preferPeerOffload = false,
+                        allowLocalFallback = true,
+                    )
+                    if (localRes.isSuccess) {
+                        return Result.success(attachPhoneTranscript(localRes.getOrThrow()))
+                    }
+                    failureReasons += localRes.exceptionOrNull()?.message?.take(60) ?: "On-device failed"
+                }
+
+                AnalysisStepKind.API_KEY -> {
+                    if (!canUseCloud) {
+                        failureReasons += when {
+                            currentItem.isPrivate -> "API key skipped for Private item"
+                            cfg == null || !cfg.hasApiKeys -> "No Gemini API key"
+                            else -> "Cloud blocked by privacy policy"
+                        }
+                        continue
+                    }
+                    val cloudRes = analyzeItemCloud(currentItem, mediaUri, mediaKind)
+                    if (cloudRes.isSuccess) {
+                        return Result.success(
+                            attachPhoneTranscript(
+                                ItemAnalysisOutcome(
+                                    analysis = cloudRes.getOrThrow(),
+                                    engineLabel = cfg?.geminiModelDisplay?.ifBlank { "Gemini API" } ?: "Gemini API",
+                                    isOnDevice = false,
+                                ),
+                            ),
+                        )
+                    }
+                    failureReasons += cloudRes.exceptionOrNull()?.message?.take(60) ?: "API key failed"
+                }
+            }
+        }
+
+        val summary = failureReasons.distinct().joinToString(" · ").ifBlank { "No analysis engine available" }
+        return if (onlyPeersEnabled) {
+            Result.failure(PeerOffloadUnavailableException(summary, cachedOcr))
+        } else {
+            Result.failure(IllegalStateException(summary))
+        }
+    }
 
     private suspend fun analyzeItemCloud(
         item: CollectionItem,
@@ -287,6 +434,8 @@ class GeminiClient(private val context: Context) {
         mediaKind: String?,
         preferPeerOffload: Boolean = false,
         allowLocalFallback: Boolean = true,
+        targetPeerId: String = "",
+        peerRequireCharging: Boolean = true,
     ): Result<ItemAnalysisOutcome> {
         val langName = com.nessuno6.mycollection.ui.AppLanguage.fromCode(
             CollectionPreferences(context).appLanguageCode.ifBlank { null },
@@ -319,6 +468,8 @@ class GeminiClient(private val context: Context) {
             preferPeerOffload = preferPeerOffload,
             allowLocalFallback = allowLocalFallback,
             allowInternetOffload = true,
+            targetPeerId = targetPeerId,
+            peerRequireCharging = peerRequireCharging,
         ).map { res ->
             val parsed = parseItemAnalysisLenient(
                 rawText = res.reply,
