@@ -1,9 +1,12 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One UI icon: control_stop.svg (github.com/thatjoshguy67/oneui-icons, MIT) -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24"
     android:tint="?attr/colorControlNormal">
-    <path android:fillColor="#FCFCFF" android:pathData="M7,7h10a1.5,1.5 0,0 1,1.5 1.5v7A1.5,1.5 0,0 1,17 17H7a1.5,1.5 0,0 1,-1.5 -1.5v-7A1.5,1.5 0,0 1,7 7z" />
+    <path android:pathData="M16.875 5.125H7.125C6.025 5.125 5.125 6.025 5.125 7.125V16.875C5.125 17.975 6.025 18.875 7.125 18.875H16.875C17.975 18.875 18.875 17.975 18.875 16.875V7.125C18.875 6.025 17.975 5.125 16.875 5.125Z"
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd" />
 </vector>

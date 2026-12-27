@@ -1,9 +1,14 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One UI icon: document_outline.svg (github.com/thatjoshguy67/oneui-icons, MIT) -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24"
     android:tint="?attr/colorControlNormal">
-    <path android:pathData="M7,4h7l4,4v10a2,2 0,0 1,-2 2H7a2,2 0,0 1,-2 -2V6a2,2 0,0 1,2 -2zM14,4v4h4M8.5,12h7M8.5,15.5h5" android:strokeColor="#FCFCFF" android:strokeWidth="1.65" android:strokeLineCap="round" android:strokeLineJoin="round" />
+    <path android:pathData="M12.836 3.875C13.101 3.875 13.356 3.981 13.543 4.168L18.708 9.332C18.895 9.52 19 9.774 19 10.04V17.625C19 19.006 17.881 20.125 16.5 20.125H7.5C6.12 20.125 5 19.006 5 17.625V6.375C5 4.995 6.12 3.875 7.5 3.875H12.836ZM12.75 4.1251V9.3751C12.75 9.7881 13.088 10.1251 13.5 10.1251H19L12.75 4.1251Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
 </vector>

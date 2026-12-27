@@ -1,20 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- One UI icon: add_favorite.svg (github.com/thatjoshguy67/oneui-icons, MIT) -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24"
     android:tint="?attr/colorControlNormal">
-    <path
-        android:pathData="M12,3.4L14.8,8.8L20.7,9.7L16.5,14.1L17.4,19.9L12,17.3L6.6,19.9L7.5,14.1L3.3,9.7L9.2,8.8Z"
-        android:strokeColor="#FCFCFF"
-        android:strokeWidth="1.65"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
-    <path
-        android:pathData="M12,10.2V14.6M9.8,12.4H14.2"
-        android:strokeColor="#FCFCFF"
-        android:strokeWidth="1.65"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
+    <path android:pathData="M12.221,3.526C12.32,3.575 12.4,3.655 12.448,3.753L14.928,8.77L20.471,9.575C20.744,9.614 20.934,9.868 20.894,10.141C20.878,10.25 20.827,10.351 20.748,10.427L16.737,14.333L17.684,19.846C17.731,20.119 17.548,20.377 17.275,20.424C17.167,20.442 17.055,20.425 16.958,20.374L12,17.77L7.041,20.374C6.797,20.502 6.494,20.408 6.365,20.164C6.314,20.066 6.296,19.955 6.315,19.846L7.262,14.333L3.251,10.427C3.053,10.235 3.049,9.918 3.242,9.72C3.319,9.642 3.419,9.59 3.528,9.575L9.072,8.77L11.551,3.753C11.673,3.506 11.973,3.404 12.221,3.526ZM12.013,9.214C11.682,9.214 11.413,9.483 11.413,9.814L11.413,11.714L9.508,11.715C9.176,11.715 8.907,11.984 8.907,12.315C8.907,12.646 9.176,12.915 9.508,12.915L11.413,12.914L11.413,14.816C11.413,15.147 11.682,15.416 12.013,15.416C12.345,15.416 12.614,15.147 12.614,14.816L12.614,12.914L14.516,12.915C14.848,12.915 15.117,12.646 15.117,12.315C15.117,11.984 14.848,11.715 14.516,11.715L12.614,11.714L12.614,9.814C12.614,9.483 12.345,9.214 12.013,9.214Z"
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd" />
 </vector>

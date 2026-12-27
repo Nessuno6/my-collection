@@ -481,7 +481,7 @@ fun MyCollectionRoot(
                 )
                 OneUiListRow(
                     title = "Analyze on this phone now",
-                    summary = "Run Qwen 3.5 / AICore locally on this phone",
+                    summary = "Run Gemma 4 E4B Vision / AICore locally on this phone",
                     leadingIcon = painterResource(R.drawable.mc_ic_all_grid),
                     showDivider = true,
                     onClick = { vm.resolveOffloadChoice(ids, OffloadFallbackChoice.RUN_ON_THIS_PHONE) },
@@ -1048,10 +1048,11 @@ private fun MyCollectionHomeScreen(
                                         ) { sortMenuExpanded = true },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text(
-                                        text = "↓≡",
-                                        style = OneUi.type.body.copy(fontWeight = FontWeight.Medium),
-                                        color = c.onSurface,
+                                    Icon(
+                                        painter = painterResource(R.drawable.oui_list_sort),
+                                        contentDescription = "Sort",
+                                        tint = c.onSurface,
+                                        modifier = Modifier.size(20.dp),
                                     )
                                 }
 
@@ -1262,7 +1263,7 @@ private fun MyCollectionHomeScreen(
                         SelectionBottomAction(
                             iconRes = if (allFavorited) R.drawable.mc_ic_star_filled else R.drawable.mc_ic_star_add,
                             label = if (allFavorited) s.unfavourite else s.favourite,
-                            iconTint = if (allFavorited) c.accent else c.onSurface,
+                            iconTint = if (allFavorited) Color(0xFFF6B900) else c.onSurface, // ONEUI-OK: One UI yellow favourite star
                             modifier = Modifier.weight(1f),
                             onClick = { vm.setItemsFavorite(state.selectedIds, !allFavorited) },
                         )
@@ -1589,6 +1590,14 @@ private fun MemoryListCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (item.isFavorite) {
+                    Icon(
+                        painter = painterResource(R.drawable.mc_ic_star_filled),
+                        contentDescription = s.favourite,
+                        tint = Color(0xFFF6B900), // ONEUI-OK: One UI yellow favourite star
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
             }
         }
     }

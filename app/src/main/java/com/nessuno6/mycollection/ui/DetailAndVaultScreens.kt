@@ -701,7 +701,7 @@ fun ItemDetailPane(
                                 Icon(
                                     painter = painterResource(if (item.isFavorite) R.drawable.mc_ic_star_filled else R.drawable.mc_ic_star),
                                     contentDescription = "Favorite",
-                                    tint = if (item.isFavorite) c.accent else c.onSurface,
+                                    tint = if (item.isFavorite) Color(0xFFF6B900) else c.onSurface, // ONEUI-OK: One UI yellow favourite star
                                     modifier = Modifier.size(22.dp),
                                 )
                             }
