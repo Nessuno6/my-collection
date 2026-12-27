@@ -481,7 +481,7 @@ fun MyCollectionRoot(
                 )
                 OneUiListRow(
                     title = "Analyze on this phone now",
-                    summary = "Run Gemma 4 E4B Vision / AICore locally on this phone",
+                    summary = "Run Qwen 3.5 4B + Vision / AICore locally on this phone",
                     leadingIcon = painterResource(R.drawable.mc_ic_all_grid),
                     showDivider = true,
                     onClick = { vm.resolveOffloadChoice(ids, OffloadFallbackChoice.RUN_ON_THIS_PHONE) },
